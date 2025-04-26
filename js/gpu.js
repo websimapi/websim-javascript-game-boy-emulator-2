@@ -96,7 +96,6 @@ export class GPU {
         this.ctx.putImageData(this.imageData, 0, 0);
     }
     
-    // Build the tile cache from VRAM
     buildTileCache() {
         // Each tile is 16 bytes, representing an 8x8 grid of 2-bit pixels
         for (let tileIdx = 0; tileIdx < 384; tileIdx++) {
@@ -105,7 +104,6 @@ export class GPU {
         }
     }
     
-    // Update a single tile in the cache
     updateTileInCache(tileIdx, tileAddr) {
         const tile = this.tileCache[tileIdx];
         
@@ -128,7 +126,6 @@ export class GPU {
         }
     }
     
-    // Update tile data when VRAM is written to
     updateTileData(addr) {
         // Only tile data from 0x8000 to 0x97FF is affected
         if (addr >= 0x8000 && addr < 0x9800) {
@@ -141,17 +138,14 @@ export class GPU {
         }
     }
     
-    // Update OAM when it is written to
     updateOAM(oamAddr) {
         // No special handling needed for now
     }
     
-    // Get current GPU mode
     getMode() {
         return this.mode;
     }
     
-    // Set LCD status
     setLCDStatus(isEnabled) {
         if (isEnabled) {
             // LCD was turned on
@@ -170,7 +164,6 @@ export class GPU {
         this.updateSTATRegister();
     }
     
-    // Update the STAT register (0xFF41)
     updateSTATRegister() {
         // Get current STAT value
         let stat = this.mmu.read(0xFF41);
@@ -204,7 +197,6 @@ export class GPU {
         }
     }
     
-    // Step the GPU by a number of cycles
     step(cycles) {
         // Check if LCD is enabled
         const lcdc = this.mmu.read(0xFF40);
@@ -290,7 +282,6 @@ export class GPU {
         }
     }
     
-    // Render the current scanline
     renderScanline() {
         const lcdc = this.mmu.read(0xFF40);
         
@@ -310,7 +301,6 @@ export class GPU {
         }
     }
     
-    // Render the background for the current scanline
     renderBackground() {
         const lcdc = this.mmu.read(0xFF40);
         const scrollY = this.mmu.read(0xFF42);
@@ -367,7 +357,6 @@ export class GPU {
         }
     }
     
-    // Render the window for the current scanline
     renderWindow() {
         const lcdc = this.mmu.read(0xFF40);
         const windowY = this.mmu.read(0xFF4A);
@@ -429,7 +418,6 @@ export class GPU {
         }
     }
     
-    // Render sprites for the current scanline
     renderSprites() {
         const lcdc = this.mmu.read(0xFF40);
         const obp0Value = this.mmu.read(0xFF48);
@@ -563,7 +551,6 @@ export class GPU {
         }
     }
     
-    // Update palette based on a palette register value
     updatePalette(paletteName, paletteValue) {
         const palette = [];
         
@@ -576,7 +563,6 @@ export class GPU {
         return palette;
     }
     
-    // Render the full frame to the canvas
     renderFrame() {
         this.ctx.putImageData(this.imageData, 0, 0);
     }
