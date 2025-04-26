@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>JavaScript Game Boy Emulator</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background-color: #f0f0f0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 20px;
+            color: #333;
+        }
+        
+        .emulator-container {
+            background-color: #8a9b6e;
+            padding: 20px;
+            border-radius: 15px;
+            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+        
+        .screen-container {
+            background-color: #0f380f;
+            padding: 20px;
+            border-radius: 10px;
+            margin-bottom: 20px;
+        }
+        
+        #gameboy-screen {
+            width: 320px;
+            height: 288px;
+            background-color: #9bbc0f;
+            image-rendering: pixelated;
+            border: 8px solid #565f46;
+            border-radius: 5px;
+        }
+        
+        .controls {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            margin-bottom: 20px;
+        }
+        
+        #rom-input {
+            display: none;
+        }
+        
+        .btn {
+            background-color: #565f46;
+            color: white;
+            border: none;
+            padding: 10px 15px;
+            border-radius: 5px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: background-color 0.2s;
+        }
+        
+        .btn:hover {
+            background-color: #424a34;
+        }
+        
+        .keyboard-info {
+            margin-top: 15px;
+            text-align: center;
+            font-size: 14px;
+            color: #2c3423;
+        }
+        
+        .debug-panel {
+            margin-top: 20px;
+            padding: 10px;
+            background-color: #c4cfa3;
+            border-radius: 8px;
+            max-width: 600px;
+            display: none;
+        }
+        
+        .debug-panel.show {
+            display: block;
+        }
+        
+        .debug-registers {
+            font-family: monospace;
+            font-size: 14px;
+        }
+    </style>
+</head>
+<body>
+    <h1>JavaScript Game Boy Emulator</h1>
+    
+    <div class="emulator-container">
+        <div class="screen-container">
+            <canvas id="gameboy-screen" width="160" height="144"></canvas>
+        </div>
+        
+        <div class="controls">
+            <input type="file" id="rom-input" accept=".gb,.gbc">
+            <button id="load-rom" class="btn">Load ROM</button>
+            <button id="pause-resume" class="btn" disabled>Pause</button>
+            <button id="reset" class="btn" disabled>Reset</button>
+            <button id="toggle-debug" class="btn">Show Debug Info</button>
+        </div>
+        
+        <div class="keyboard-info">
+            <p>Controls: Arrow Keys (D-Pad), X (A), Z (B), Enter (Start), Shift (Select)</p>
+        </div>
+    </div>
+    
+    <div id="debug-panel" class="debug-panel">
+        <h3>Debug Information</h3>
+        <div class="debug-registers" id="debug-registers"></div>
+    </div>
+    
+    <script type="importmap">
+    {
+        "imports": {
+            "cpu": "./js/cpu.js",
+            "memory": "./js/memory.js",
+            "gpu": "./js/gpu.js",
+            "cartridge": "./js/cartridge.js",
+            "input": "./js/input.js",
+            "audio": "./js/audio.js",
+            "timer": "./js/timer.js",
+            "utils": "./js/utils.js"
+        }
+    }
+    </script>
+    <script type="module" src="js/emulator.js"></script>
+<script defer src="https://static.cloudflareinsights.com/beacon.min.js/v8c78df7c7c0f484497ecbca7046644da1771523124516" integrity="sha512-8DS7rgIrAmghBFwoOTujcf6D9rXvH8xm8JQ1Ja01h9QX8EzXldiszufYa4IFfKdLUKTTrnSFXLDkUEOTrZQ8Qg==" data-cf-beacon='{"version":"2024.11.0","token":"4c6229722a6346bc8eb5cb0e5eae5d41","server_timing":{"name":{"cfCacheStatus":true,"cfEdge":true,"cfExtPri":true,"cfL4":true,"cfOrigin":true,"cfSpeedBrain":true},"location_startswith":null}}' crossorigin="anonymous"></script>
+</body>
+</html>
+
