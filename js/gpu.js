@@ -18,7 +18,7 @@ export class GPU {
         this.framebuffer = new Uint8ClampedArray(this.WIDTH * this.HEIGHT * 4);
         
         // Image data object for efficient canvas rendering
-        this.imageData = new ImageData(this.framebuffer, this.WIDTH, this.HEIGHT);
+        this.imageData = this.ctx ? new ImageData(this.framebuffer, this.WIDTH, this.HEIGHT) : null;
         
         // GPU modes:
         // 0: H-Blank
@@ -36,8 +36,9 @@ export class GPU {
         // Debug flags
         this.frameCount = 0;
         this.lastRenderTime = 0;
+        this.renderingEnabled = true;
         
-        // Managers and renderers - initialized but not used until MMU is properly connected
+        // Initialize managers and renderers
         this.tileManager = null;
         this.paletteManager = null;
         this.bgRenderer = null;
@@ -53,16 +54,25 @@ export class GPU {
         this.mode = 0;
         this.scanline = 0;
         this.modeClock = 0;
+        
+        // Debug output
+        logger.log('GPU initialized');
     }
     
     initializeComponents() {
-        if (!this.tileManager) {
-            this.tileManager = new TileManager(this);
-            this.paletteManager = new PaletteManager(this);
-            this.bgRenderer = new BackgroundRenderer(this);
-            this.windowRenderer = new WindowRenderer(this);
-            this.spriteRenderer = new SpriteRenderer(this);
-            logger.log('GPU components initialized');
+        try {
+            if (!this.tileManager) {
+                logger.log('Initializing GPU components');
+                this.tileManager = new TileManager(this);
+                this.paletteManager = new PaletteManager(this);
+                this.bgRenderer = new BackgroundRenderer(this);
+                this.windowRenderer = new WindowRenderer(this);
+                this.spriteRenderer = new SpriteRenderer(this);
+                logger.log('GPU components initialized');
+            }
+        } catch (error) {
+            logger.error('Failed to initialize GPU components:', error);
+            throw new Error(`GPU component init failed: ${error.message}`);
         }
     }
     
@@ -77,9 +87,14 @@ export class GPU {
         this.scanline = 0;
         this.modeClock = 0;
         this.frameCount = 0;
+        this.renderingEnabled = true;
         
         // Initialize components if needed
-        this.initializeComponents();
+        try {
+            this.initializeComponents();
+        } catch (error) {
+            logger.error('Failed to initialize GPU components during reset:', error);
+        }
         
         // Rebuild tile cache if possible
         if (this.tileManager && this.mmu) {
@@ -105,30 +120,47 @@ export class GPU {
         }
         
         // Update canvas
-        if (this.ctx) {
-            this.ctx.putImageData(this.imageData, 0, 0);
+        if (this.ctx && this.imageData) {
+            try {
+                this.ctx.putImageData(this.imageData, 0, 0);
+            } catch (error) {
+                logger.error('Failed to put image data to canvas:', error);
+            }
         }
     }
     
     buildTileCache() {
+        // Ensure MMU is available
+        if (!this.mmu) {
+            logger.error('Cannot build tile cache: MMU not connected');
+            throw new Error('MMU not available for tile cache building');
+        }
+        
         // Initialize components if needed
         this.initializeComponents();
         
-        if (this.tileManager && this.mmu) {
+        if (this.tileManager) {
             try {
                 logger.log('Building tile cache');
                 this.tileManager.buildTileCache();
+                logger.log('Tile cache built successfully');
             } catch (error) {
                 logger.error('Failed to build tile cache:', error);
+                throw error;
             }
         } else {
-            logger.warn('Cannot build tile cache, components not initialized');
+            logger.error('Cannot build tile cache: TileManager not initialized');
+            throw new Error('TileManager not initialized');
         }
     }
     
     updateTileData(addr) {
         if (this.tileManager) {
-            this.tileManager.updateTileData(addr);
+            try {
+                this.tileManager.updateTileData(addr);
+            } catch (error) {
+                logger.error(`Error updating tile data at ${addr.toString(16)}:`, error);
+            }
         }
     }
     
@@ -149,6 +181,7 @@ export class GPU {
             this.mode = 2; // Start with OAM scan
             this.scanline = 0;
             this.modeClock = 0;
+            this.renderingEnabled = true;
             
             // Write initial value to LY register
             if (this.mmu) {
@@ -159,6 +192,7 @@ export class GPU {
             this.mode = 0;
             this.scanline = 0;
             this.modeClock = 0;
+            this.renderingEnabled = false;
             this.clearFramebuffer();
             
             // Reset LY register
@@ -174,180 +208,216 @@ export class GPU {
     updateSTATRegister() {
         if (!this.mmu) return;
         
-        // Get current STAT value
-        let stat = this.mmu.read(0xFF41);
-        
-        // Clear the lower 3 bits (the only ones we'll modify)
-        stat &= 0xF8;
-        
-        // Set the mode bits
-        stat |= this.mode;
-        
-        // Set the coincidence flag (bit 2)
-        if (this.scanline === this.mmu.read(0xFF45)) {
-            stat |= 0x04;
+        try {
+            // Get current STAT value
+            let stat = this.mmu.read(0xFF41);
             
-            // Check if coincidence interrupt is enabled
-            if (testBit(stat, 6)) {
+            // Clear the lower 3 bits (the only ones we'll modify)
+            stat &= 0xF8;
+            
+            // Set the mode bits
+            stat |= this.mode;
+            
+            // Set the coincidence flag (bit 2)
+            if (this.scanline === this.mmu.read(0xFF45)) {
+                stat |= 0x04;
+                
+                // Check if coincidence interrupt is enabled
+                if (testBit(stat, 6)) {
+                    // Request STAT interrupt
+                    if (this.onStat) this.onStat();
+                }
+            }
+            
+            // Write updated STAT back to memory
+            this.mmu.write(0xFF41, stat);
+            
+            // Check for mode interrupts
+            if ((this.mode === 0 && testBit(stat, 3)) ||   // H-Blank interrupt
+                (this.mode === 1 && testBit(stat, 4)) ||   // V-Blank interrupt
+                (this.mode === 2 && testBit(stat, 5))) {   // OAM interrupt
                 // Request STAT interrupt
                 if (this.onStat) this.onStat();
             }
-        }
-        
-        // Write updated STAT back to memory
-        this.mmu.write(0xFF41, stat);
-        
-        // Check for mode interrupts
-        if ((this.mode === 0 && testBit(stat, 3)) ||   // H-Blank interrupt
-            (this.mode === 1 && testBit(stat, 4)) ||   // V-Blank interrupt
-            (this.mode === 2 && testBit(stat, 5))) {   // OAM interrupt
-            // Request STAT interrupt
-            if (this.onStat) this.onStat();
+        } catch (error) {
+            logger.error('Error updating STAT register:', error);
         }
     }
     
     step(cycles) {
-        // Check if LCD is enabled
-        if (!this.mmu) return;
-        
-        const lcdc = this.mmu.read(0xFF40);
-        if ((lcdc & 0x80) === 0) {
-            // LCD is disabled, do nothing
+        // Check if GPU is properly connected and LCD is enabled
+        if (!this.mmu) {
+            logger.error('GPU not connected to MMU');
             return;
         }
         
-        // Make sure components are initialized
-        this.initializeComponents();
-        
-        // Update the clock counter
-        this.modeClock += cycles;
-        
-        // Process according to the current mode
-        switch (this.mode) {
-            case 0: // H-Blank
-                if (this.modeClock >= 204) {
-                    // H-Blank complete, move to next scanline
-                    this.modeClock -= 204;
-                    this.scanline++;
-                    this.mmu.write(0xFF44, this.scanline);
-                    
-                    if (this.scanline === 144) {
-                        // Enter V-Blank
-                        this.mode = 1;
+        try {
+            const lcdc = this.mmu.read(0xFF40);
+            if ((lcdc & 0x80) === 0) {
+                // LCD is disabled, do nothing
+                return;
+            }
+            
+            // Make sure components are initialized
+            if (!this.tileManager) {
+                this.initializeComponents();
+            }
+            
+            // Update the clock counter
+            this.modeClock += cycles;
+            
+            // Process according to the current mode
+            switch (this.mode) {
+                case 0: // H-Blank
+                    if (this.modeClock >= 204) {
+                        // H-Blank complete, move to next scanline
+                        this.modeClock -= 204;
+                        this.scanline++;
+                        this.mmu.write(0xFF44, this.scanline);
                         
-                        // Request V-Blank interrupt
-                        if (this.onVBlank) this.onVBlank();
-                        
-                        // Render the entire frame to canvas
-                        this.renderFrame();
-                        
-                        // Log frame rate periodically
-                        this.frameCount++;
-                        const now = performance.now();
-                        if (now - this.lastRenderTime >= 1000) {
-                            logger.log(`FPS: ${this.frameCount}`);
-                            this.frameCount = 0;
-                            this.lastRenderTime = now;
+                        if (this.scanline === 144) {
+                            // Enter V-Blank
+                            this.mode = 1;
+                            
+                            // Request V-Blank interrupt
+                            if (this.onVBlank) this.onVBlank();
+                            
+                            // Render the entire frame to canvas
+                            this.renderFrame();
+                            
+                            // Log frame rate periodically
+                            this.frameCount++;
+                            const now = performance.now();
+                            if (now - this.lastRenderTime >= 1000) {
+                                logger.log(`FPS: ${this.frameCount}`);
+                                this.frameCount = 0;
+                                this.lastRenderTime = now;
+                            }
+                        } else {
+                            // Move back to OAM scan for the next scanline
+                            this.mode = 2;
                         }
-                    } else {
-                        // Move back to OAM scan for the next scanline
-                        this.mode = 2;
+                        
+                        // Update STAT register
+                        this.updateSTATRegister();
                     }
+                    break;
                     
-                    // Update STAT register
-                    this.updateSTATRegister();
-                }
-                break;
-                
-            case 1: // V-Blank (10 lines, 456 cycles per line)
-                if (this.modeClock >= 456) {
-                    // One scanline of V-Blank complete
-                    this.modeClock -= 456;
-                    this.scanline++;
-                    this.mmu.write(0xFF44, this.scanline);
-                    
-                    if (this.scanline > 153) {
-                        // V-Blank complete, return to OAM scan at line 0
-                        this.mode = 2;
-                        this.scanline = 0;
-                        this.mmu.write(0xFF44, 0);
+                case 1: // V-Blank (10 lines, 456 cycles per line)
+                    if (this.modeClock >= 456) {
+                        // One scanline of V-Blank complete
+                        this.modeClock -= 456;
+                        this.scanline++;
+                        this.mmu.write(0xFF44, this.scanline);
+                        
+                        if (this.scanline > 153) {
+                            // V-Blank complete, return to OAM scan at line 0
+                            this.mode = 2;
+                            this.scanline = 0;
+                            this.mmu.write(0xFF44, 0);
+                        }
+                        
+                        // Update STAT register
+                        this.updateSTATRegister();
                     }
+                    break;
                     
-                    // Update STAT register
-                    this.updateSTATRegister();
-                }
-                break;
-                
-            case 2: // OAM scan (80 cycles)
-                if (this.modeClock >= 80) {
-                    // OAM scan complete, move to pixel transfer
-                    this.modeClock -= 80;
-                    this.mode = 3;
-                    
-                    // Update STAT register
-                    this.updateSTATRegister();
-                }
-                break;
-                
-            case 3: // Pixel transfer (172-289 cycles, we'll use 172)
-                if (this.modeClock >= 172) {
-                    // Pixel transfer complete, move to H-Blank
-                    this.modeClock -= 172;
-                    this.mode = 0;
-                    
-                    // Render the current scanline
-                    try {
-                        this.renderScanline();
-                    } catch (error) {
-                        logger.error(`Error rendering scanline ${this.scanline}:`, error);
+                case 2: // OAM scan (80 cycles)
+                    if (this.modeClock >= 80) {
+                        // OAM scan complete, move to pixel transfer
+                        this.modeClock -= 80;
+                        this.mode = 3;
+                        
+                        // Update STAT register
+                        this.updateSTATRegister();
                     }
+                    break;
                     
-                    // Update STAT register
-                    this.updateSTATRegister();
-                }
-                break;
+                case 3: // Pixel transfer (172-289 cycles, we'll use 172)
+                    if (this.modeClock >= 172) {
+                        // Pixel transfer complete, move to H-Blank
+                        this.modeClock -= 172;
+                        this.mode = 0;
+                        
+                        // Render the current scanline
+                        try {
+                            this.renderScanline();
+                        } catch (error) {
+                            logger.error(`Error rendering scanline ${this.scanline}:`, error);
+                        }
+                        
+                        // Update STAT register
+                        this.updateSTATRegister();
+                    }
+                    break;
+            }
+        } catch (error) {
+            logger.error('Error in GPU step:', error);
         }
     }
     
     renderScanline() {
-        if (!this.mmu) return;
+        if (!this.mmu || !this.renderingEnabled) return;
         
-        const lcdc = this.mmu.read(0xFF40);
-        
-        // Check if background is enabled
-        if (lcdc & 0x01) {
-            try {
-                this.bgRenderer.renderBackground(this.scanline);
-            } catch (error) {
-                logger.error('Error rendering background:', error);
+        try {
+            const lcdc = this.mmu.read(0xFF40);
+            
+            // Check if background is enabled
+            if (lcdc & 0x01) {
+                try {
+                    this.bgRenderer.renderBackground(this.scanline);
+                } catch (error) {
+                    logger.error('Error rendering background:', error);
+                }
             }
-        }
-        
-        // Check if window is enabled
-        if ((lcdc & 0x20) && this.scanline >= this.mmu.read(0xFF4A)) {
-            try {
-                this.windowRenderer.renderWindow(this.scanline);
-            } catch (error) {
-                logger.error('Error rendering window:', error);
+            
+            // Check if window is enabled
+            if ((lcdc & 0x20) && this.scanline >= this.mmu.read(0xFF4A)) {
+                try {
+                    this.windowRenderer.renderWindow(this.scanline);
+                } catch (error) {
+                    logger.error('Error rendering window:', error);
+                }
             }
-        }
-        
-        // Check if sprites are enabled
-        if (lcdc & 0x02) {
-            try {
-                this.spriteRenderer.renderSprites(this.scanline);
-            } catch (error) {
-                logger.error('Error rendering sprites:', error);
+            
+            // Check if sprites are enabled
+            if (lcdc & 0x02) {
+                try {
+                    this.spriteRenderer.renderSprites(this.scanline);
+                } catch (error) {
+                    logger.error('Error rendering sprites:', error);
+                }
             }
+        } catch (error) {
+            logger.error(`Error in renderScanline for line ${this.scanline}:`, error);
         }
     }
     
     renderFrame() {
-        if (!this.ctx) return;
+        if (!this.ctx || !this.imageData || !this.renderingEnabled) return;
         
         try {
             this.ctx.putImageData(this.imageData, 0, 0);
             logger.log(`Frame rendered (scanline: ${this.scanline}, mode: ${this.mode})`);
+            
+            // Analyze framebuffer to check if anything was rendered
+            let nonDefaultPixelCount = 0;
+            const defaultColor = this.paletteManager.getDefaultColor();
+            
+            for (let i = 0; i < this.WIDTH * this.HEIGHT; i++) {
+                const idx = i * 4;
+                if (this.framebuffer[idx] !== defaultColor[0] || 
+                    this.framebuffer[idx+1] !== defaultColor[1] || 
+                    this.framebuffer[idx+2] !== defaultColor[2]) {
+                    nonDefaultPixelCount++;
+                }
+            }
+            
+            if (nonDefaultPixelCount === 0) {
+                logger.warn('Warning: Frame rendered but appears empty (all pixels are default color)');
+            } else {
+                logger.log(`Frame contains ${nonDefaultPixelCount} non-default pixels`);
+            }
         } catch (error) {
             logger.error('Error rendering frame to canvas:', error);
         }
@@ -370,6 +440,7 @@ export class GPU {
             bgPalette: this.mmu ? this.mmu.read(0xFF47) : 0,
             obp0: this.mmu ? this.mmu.read(0xFF48) : 0,
             obp1: this.mmu ? this.mmu.read(0xFF49) : 0,
+            renderingEnabled: this.renderingEnabled,
             componentsInitialized: !!(this.tileManager && this.bgRenderer && this.windowRenderer && this.spriteRenderer)
         };
     }

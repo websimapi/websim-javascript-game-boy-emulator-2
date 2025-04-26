@@ -4,6 +4,10 @@ export class TileManager {
         this.gpu = gpu;
         this.mmu = gpu.mmu;
         
+        if (!this.mmu) {
+            throw new Error('TileManager initialized with null MMU');
+        }
+        
         // Tile cache - to avoid recalculating tile data
         this.tileCache = new Array(384); // 384 tiles (3 banks of 128 tiles)
         
@@ -11,6 +15,9 @@ export class TileManager {
         for (let i = 0; i < 384; i++) {
             this.tileCache[i] = new Uint8Array(8 * 8); // 8x8 pixels per tile
         }
+        
+        // Debug information
+        this.lastUpdatedTileIdx = -1;
     }
     
     buildTileCache() {
@@ -26,7 +33,9 @@ export class TileManager {
     }
     
     updateTileInCache(tileIdx, tileAddr) {
-        if (!this.mmu) return;
+        if (!this.mmu) {
+            throw new Error('MMU not available for tile update');
+        }
         
         const tile = this.tileCache[tileIdx];
         
@@ -34,8 +43,14 @@ export class TileManager {
         // The bits are stored in two separate bytes - lower bit and upper bit
         for (let y = 0; y < 8; y++) {
             const addr = tileAddr + (y * 2);
-            const lowByte = this.mmu.read(addr);
-            const highByte = this.mmu.read(addr + 1);
+            let lowByte, highByte;
+            
+            try {
+                lowByte = this.mmu.read(addr);
+                highByte = this.mmu.read(addr + 1);
+            } catch (error) {
+                throw new Error(`Failed to read tile data at address 0x${addr.toString(16)}: ${error.message}`);
+            }
             
             for (let x = 0; x < 8; x++) {
                 // Calculate pixel value (0-3)
@@ -47,6 +62,9 @@ export class TileManager {
                 tile[y * 8 + x] = pixelValue;
             }
         }
+        
+        // Store last updated tile for debugging
+        this.lastUpdatedTileIdx = tileIdx;
     }
     
     updateTileData(addr) {
@@ -57,7 +75,11 @@ export class TileManager {
             const tileAddr = 0x8000 + (tileIdx * 16);
             
             // Update the tile in the cache
-            this.updateTileInCache(tileIdx, tileAddr);
+            try {
+                this.updateTileInCache(tileIdx, tileAddr);
+            } catch (error) {
+                console.error(`Failed to update tile ${tileIdx} at address 0x${tileAddr.toString(16)}:`, error);
+            }
         }
     }
     

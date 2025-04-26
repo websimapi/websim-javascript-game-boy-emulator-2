@@ -39,6 +39,10 @@ class GameBoyEmulator {
         // UI elements
         this.setupUI();
         
+        // Draw initial green screen
+        this.ctx.fillStyle = '#9bbc0f';
+        this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+        
         // Log initialization
         logger.log('GameBoy emulator initialized');
         this.updateDebugStatus('Emulator initialized. Ready to load ROM.');
@@ -74,6 +78,7 @@ class GameBoyEmulator {
         } catch (error) {
             logger.error('Failed to setup component interconnections:', error);
             this.lastError = error;
+            this.showErrorInUI(`Setup failed: ${error.message}`);
         }
     }
     
@@ -114,6 +119,11 @@ class GameBoyEmulator {
                 this.updateMemoryDump();
             }
         });
+        
+        // Show debug panel by default for troubleshooting
+        this.debugMode = true;
+        document.getElementById('debug-panel').classList.add('show');
+        document.getElementById('toggle-debug').textContent = 'Hide Debug Info';
     }
     
     async loadROM(file) {
@@ -130,14 +140,31 @@ class GameBoyEmulator {
         try {
             logger.log(`Attempting to load ROM: ${file.name} (${file.size} bytes)`);
             
+            // Validate file is a .gb file
+            if (!file.name.toLowerCase().endsWith('.gb') && !file.name.toLowerCase().endsWith('.gbc')) {
+                throw new Error('Invalid file type. Only .gb and .gbc files are supported.');
+            }
+            
             // Load the ROM data
             const romData = await this.cartridge.loadFromFile(file);
+            
+            if (!romData || romData.length === 0) {
+                throw new Error('Failed to load ROM data - empty or invalid file');
+            }
+            
+            logger.log(`ROM data loaded successfully, size: ${romData.length} bytes`);
             
             // Reset emulator
             this.reset();
             
             // Ensure GPU has built its tile cache
-            this.gpu.buildTileCache();
+            try {
+                this.gpu.buildTileCache();
+                logger.log('Tile cache built successfully');
+            } catch (err) {
+                logger.error('Failed to build tile cache:', err);
+                throw new Error(`Tile cache build failed: ${err.message}`);
+            }
             
             // Enable control buttons
             document.getElementById('pause-resume').disabled = false;
@@ -159,6 +186,14 @@ class GameBoyEmulator {
             
             // Start emulation
             this.start();
+            
+            // Force show debug info
+            if (!this.debugMode) {
+                this.debugMode = true;
+                document.getElementById('debug-panel').classList.add('show');
+                document.getElementById('toggle-debug').textContent = 'Hide Debug Info';
+                this.drawDebugInfo();
+            }
         } catch (error) {
             // Hide loading indicator
             loadingIndicator.style.display = 'none';
@@ -169,9 +204,23 @@ class GameBoyEmulator {
             
             // Update debug status
             this.updateDebugStatus(`Error loading ROM: ${error.message}`);
+            this.showErrorInUI(`ROM load failed: ${error.message}`);
             
             // Show alert
             alert(`Failed to load ROM: ${error.message}`);
+        }
+    }
+    
+    showErrorInUI(message) {
+        const errorElement = document.getElementById('debug-error');
+        if (errorElement) {
+            errorElement.textContent = message;
+            errorElement.classList.add('show');
+            
+            // Force show debug panel to make error visible
+            document.getElementById('debug-panel').classList.add('show');
+            document.getElementById('toggle-debug').textContent = 'Hide Debug Info';
+            this.debugMode = true;
         }
     }
     
@@ -185,7 +234,7 @@ class GameBoyEmulator {
         // Create HTML for ROM info display
         let html = `
             <div><strong>Title:</strong> ${romInfo.title}</div>
-            <div><strong>Type:</strong> ${romInfo.type} (${romInfo.mbcType})</div>
+            <div><strong>Type:</strong> ${romInfo.type} (${toHex2(romInfo.mbcType)})</div>
             <div><strong>ROM Size:</strong> ${romInfo.romSize} KB (${romInfo.romBanks} banks)</div>
             <div><strong>RAM Size:</strong> ${romInfo.ramSize} KB (${romInfo.ramBanks} banks)</div>
             <div><strong>Region:</strong> ${romInfo.region}</div>
@@ -194,6 +243,8 @@ class GameBoyEmulator {
             <div><strong>SGB Flag:</strong> ${romInfo.sgbFlag}</div>
             <div><strong>Current ROM Bank:</strong> <span id="current-rom-bank">${this.cartridge.romBank}</span></div>
             <div><strong>Current RAM Bank:</strong> <span id="current-ram-bank">${this.cartridge.ramBank}</span></div>
+            <div><strong>RAM Enabled:</strong> ${this.cartridge.ramEnabled ? 'Yes' : 'No'}</div>
+            <div><strong>MBC Implementation:</strong> ${this.cartridge.getMBCImplementation()}</div>
         `;
         
         infoElement.innerHTML = html;
@@ -234,6 +285,9 @@ class GameBoyEmulator {
                 this.apu.step(cpuCycles);
             }
             
+            // Forcibly render the frame to ensure display updates
+            this.gpu.renderFrame();
+            
             // Update ROM bank information if in debug mode
             if (this.debugMode) {
                 const romBankElement = document.getElementById('current-rom-bank');
@@ -261,6 +315,7 @@ class GameBoyEmulator {
         
         // Update status
         this.updateDebugStatus(`Emulation stopped due to error: ${error.message}`);
+        this.showErrorInUI(`Runtime error: ${error.message}`);
         
         // Force show debug panel
         this.debugMode = true;
@@ -364,6 +419,7 @@ class GameBoyEmulator {
             logger.error('Error during reset:', error);
             this.lastError = error;
             this.updateDebugStatus(`Error during reset: ${error.message}`);
+            this.showErrorInUI(`Reset failed: ${error.message}`);
         }
     }
     
@@ -384,8 +440,13 @@ class GameBoyEmulator {
             // Get GPU debug state
             const gpuState = this.gpu.getDebugState();
             
+            // Read next instruction for debugging
+            const nextOpcode = this.mmu.read(cpuState.pc);
+            const nextOpcode2 = this.mmu.read(cpuState.pc + 1);
+            
             let html = `
                 <div><strong>PC:</strong> 0x${toHex4(cpuState.pc)} (Bank: ${this.cartridge.romBank})</div>
+                <div><strong>Next Instruction:</strong> 0x${toHex2(nextOpcode)}${nextOpcode === 0xCB ? ' 0x' + toHex2(nextOpcode2) : ''}</div>
                 <div><strong>SP:</strong> 0x${toHex4(cpuState.sp)}</div>
                 <div><strong>A:</strong> 0x${toHex2(cpuState.a)}</div>
                 <div><strong>F:</strong> 0x${toHex2(cpuState.f)} [Z:${flags.z ? 1 : 0} N:${flags.n ? 1 : 0} H:${flags.h ? 1 : 0} C:${flags.c ? 1 : 0}]</div>
@@ -414,6 +475,8 @@ class GameBoyEmulator {
                 <div><strong>SCY/SCX:</strong> ${gpuState.scrollY}/${gpuState.scrollX}</div>
                 <div><strong>WY/WX:</strong> ${gpuState.windowY}/${gpuState.windowX}</div>
                 <div><strong>Components Init:</strong> ${gpuState.componentsInitialized ? 'Yes' : 'No'}</div>
+                <div><strong>BGP:</strong> 0x${toHex2(gpuState.bgPalette)}</div>
+                <div><strong>OBP0/OBP1:</strong> 0x${toHex2(gpuState.obp0)}/0x${toHex2(gpuState.obp1)}</div>
             `;
             
             debugElement.innerHTML = html;
@@ -458,10 +521,28 @@ class GameBoyEmulator {
 // Initialize emulator when page loads
 document.addEventListener('DOMContentLoaded', () => {
     try {
+        // Show debugging tools by default
+        const debugPanel = document.getElementById('debug-panel');
+        if (debugPanel) {
+            debugPanel.classList.add('show');
+        }
+        
         window.emulator = new GameBoyEmulator();
         logger.log('Emulator initialized in window.emulator');
     } catch (error) {
         logger.error('Failed to initialize emulator:', error);
         alert(`Failed to initialize emulator: ${error.message}`);
+        
+        // Show detailed error in debug panel if possible
+        const errorElement = document.getElementById('debug-error');
+        if (errorElement) {
+            errorElement.textContent = `Initialization error: ${error.message}`;
+            errorElement.classList.add('show');
+            
+            const debugPanel = document.getElementById('debug-panel');
+            if (debugPanel) {
+                debugPanel.classList.add('show');
+            }
+        }
     }
 });

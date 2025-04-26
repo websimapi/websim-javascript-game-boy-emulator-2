@@ -28,6 +28,9 @@ export class Cartridge {
         
         // ROM header info
         this.headerInfo = null;
+        this.title = "";
+        
+        logger.log('Cartridge component initialized');
     }
     
     reset() {
@@ -54,7 +57,11 @@ export class Cartridge {
                     logger.log(`ROM data loaded, size: ${romData.length} bytes`);
                     logger.log(`ROM first 16 bytes: ${Array.from(romData.slice(0, 16)).map(b => toHex2(b)).join(' ')}`);
                     
-                    this.loadROM(romData);
+                    const success = this.loadROM(romData);
+                    if (!success) {
+                        throw new Error('Failed to load ROM data into cartridge');
+                    }
+                    
                     this.cachedRomFile = file;
                     resolve(romData);
                 } catch (error) {
@@ -73,8 +80,9 @@ export class Cartridge {
     // Reload the last loaded ROM
     reload() {
         if (this.rom) {
-            this.loadROM(this.rom);
+            return this.loadROM(this.rom);
         }
+        return false;
     }
     
     // Load ROM data
@@ -87,7 +95,12 @@ export class Cartridge {
         this.rom = romData;
         
         // Read the cartridge header
-        this.readCartridgeHeader();
+        try {
+            this.readCartridgeHeader();
+        } catch (error) {
+            logger.error('Error reading cartridge header:', error);
+            throw new Error(`Failed to read cartridge header: ${error.message}`);
+        }
         
         // Initialize RAM
         this.initializeRAM();
@@ -102,8 +115,16 @@ export class Cartridge {
         
         // Log more detailed ROM info for debugging
         logger.log(`ROM Header: ${Array.from(romData.slice(0x100, 0x150)).map(b => toHex2(b)).join(' ')}`);
-        logger.log(`Nintendo Logo check: ${this.verifyNintendoLogo() ? 'PASSED' : 'FAILED'}`);
-        logger.log(`Header Checksum: ${this.verifyHeaderChecksum() ? 'VALID' : 'INVALID'}`);
+        
+        const nintendoLogoValid = this.verifyNintendoLogo();
+        const headerChecksumValid = this.verifyHeaderChecksum();
+        
+        logger.log(`Nintendo Logo check: ${nintendoLogoValid ? 'PASSED' : 'FAILED'}`);
+        logger.log(`Header Checksum: ${headerChecksumValid ? 'VALID' : 'INVALID'}`);
+        
+        if (!nintendoLogoValid || !headerChecksumValid) {
+            logger.warn('ROM validation issues detected, but continuing anyway');
+        }
         
         // Verify basic ROM integrity
         this.verifyROM();
@@ -168,22 +189,25 @@ export class Cartridge {
         }
         
         // Check for valid MBC type
-        if (this.getMBCImplementation() === 'unknown') {
+        const mbcImplementation = this.getMBCImplementation();
+        if (mbcImplementation === 'unknown') {
             logger.warn(`MBC type ${toHex2(this.mbcType)} is not fully supported`);
-        }
-        
-        // Check logo and header checksum
-        if (!this.verifyNintendoLogo()) {
-            logger.warn('Nintendo logo verification failed - ROM may be corrupted');
-        }
-        
-        if (!this.verifyHeaderChecksum()) {
-            logger.warn('Header checksum verification failed - ROM may be corrupted');
+        } else {
+            logger.log(`Using MBC implementation: ${mbcImplementation}`);
         }
         
         // Global checksum is only informational
         const globalChecksumValid = this.verifyGlobalChecksum();
         logger.log(`Global checksum: ${globalChecksumValid ? 'VALID' : 'INVALID (often ignored)'}`);
+        
+        // Do a sample read to make sure ROM is accessible
+        try {
+            const entryPoint = this.read(0x100);
+            logger.log(`ROM entry point: 0x${toHex2(entryPoint)}`);
+        } catch (error) {
+            logger.error('Failed to read ROM entry point:', error);
+            throw new Error('Failed to verify ROM read access');
+        }
     }
     
     // Check if a ROM is loaded
@@ -193,6 +217,10 @@ export class Cartridge {
     
     // Read the cartridge header to determine ROM/RAM size and MBC type
     readCartridgeHeader() {
+        if (!this.rom || this.rom.length < 0x150) {
+            throw new Error('Invalid ROM: cannot read header');
+        }
+        
         // Create header info object
         this.headerInfo = {};
         
@@ -348,6 +376,11 @@ export class Cartridge {
     
     // Read from ROM/RAM
     read(addr) {
+        if (!this.rom) {
+            logger.error(`Attempt to read from cartridge at 0x${addr.toString(16)} when no ROM is loaded`);
+            return 0xFF;
+        }
+        
         if (addr <= 0x3FFF) {
             // ROM Bank 0 (fixed)
             return this.rom[addr] || 0xFF;
@@ -374,21 +407,26 @@ export class Cartridge {
     
     // Write to MBC registers or RAM
     write(addr, value) {
+        if (!this.rom) {
+            logger.error(`Attempt to write to cartridge at 0x${addr.toString(16)} when no ROM is loaded`);
+            return;
+        }
+        
         if (addr <= 0x1FFF) {
             // RAM Enable (0x0000-0x1FFF)
-            this.handleRamEnable(value);
+            this.handleRamEnable(addr, value);
         } 
         else if (addr <= 0x3FFF) {
             // ROM Bank Number (0x2000-0x3FFF)
-            this.handleRomBankChange(value);
+            this.handleRomBankChange(addr, value);
         } 
         else if (addr <= 0x5FFF) {
             // RAM Bank Number or Upper ROM Bank bits (0x4000-0x5FFF)
-            this.handleRamBankChange(value);
+            this.handleRamBankChange(addr, value);
         } 
         else if (addr <= 0x7FFF) {
             // ROM/RAM Mode Select (0x6000-0x7FFF)
-            this.handleBankingModeChange(value);
+            this.handleBankingModeChange(addr, value);
         } 
         else if (addr >= 0xA000 && addr <= 0xBFFF) {
             // External RAM write (0xA000-0xBFFF)
@@ -397,7 +435,7 @@ export class Cartridge {
     }
     
     // Handle RAM Enable register
-    handleRamEnable(value) {
+    handleRamEnable(addr, value) {
         const mbcImpl = this.getMBCImplementation();
         
         if (mbcImpl === 'none') return; // ROM only cartridge
@@ -417,7 +455,7 @@ export class Cartridge {
     }
     
     // Handle ROM Bank Number register
-    handleRomBankChange(value) {
+    handleRomBankChange(addr, value) {
         const oldBank = this.romBank;
         const mbcImpl = this.getMBCImplementation();
         
@@ -455,7 +493,7 @@ export class Cartridge {
     }
     
     // Handle RAM Bank Number or Upper ROM Bank bits
-    handleRamBankChange(value) {
+    handleRamBankChange(addr, value) {
         const mbcImpl = this.getMBCImplementation();
         
         if (mbcImpl === 'none') return; // ROM only cartridge
@@ -518,7 +556,7 @@ export class Cartridge {
     }
     
     // Handle ROM/RAM Mode Select
-    handleBankingModeChange(value) {
+    handleBankingModeChange(addr, value) {
         if (this.getMBCImplementation() === 'mbc1') {
             // MBC1: ROM/RAM mode select
             const oldMode = this.romBankingMode;
@@ -552,6 +590,10 @@ export class Cartridge {
     initializeRAM() {
         if (this.ramSize > 0) {
             this.ram = new Uint8Array(this.ramSize);
+            // Initialize RAM with a pattern for debugging
+            for (let i = 0; i < this.ramSize; i++) {
+                this.ram[i] = 0xFF;
+            }
             logger.log(`Initialized ${this.ramSize / 1024}KB of cartridge RAM`);
         } else {
             this.ram = null;

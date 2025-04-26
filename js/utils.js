@@ -92,11 +92,41 @@ export function formatHexDump(data, offset = 0, length = 0x100, bytesPerLine = 1
     return result;
 }
 
+// Helper function to dump framebuffer content for debugging
+export function dumpFramebufferStats(framebuffer, width, height) {
+    let nonZeroPixels = 0;
+    let totalPixels = width * height;
+    let colorCounts = {};
+    
+    for (let i = 0; i < totalPixels; i++) {
+        const idx = i * 4;
+        const r = framebuffer[idx];
+        const g = framebuffer[idx + 1];
+        const b = framebuffer[idx + 2];
+        
+        if (r !== 0 || g !== 0 || b !== 0) {
+            nonZeroPixels++;
+        }
+        
+        const colorKey = `${r},${g},${b}`;
+        colorCounts[colorKey] = (colorCounts[colorKey] || 0) + 1;
+    }
+    
+    let result = {
+        totalPixels,
+        nonZeroPixels,
+        percentFilled: (nonZeroPixels / totalPixels) * 100,
+        colorDistribution: colorCounts
+    };
+    
+    return result;
+}
+
 // Debug logger with enhanced capabilities
 export const logger = {
     debug: true, // Set to true for development
     logHistory: [],
-    maxLogHistory: 100,
+    maxLogHistory: 500,
     
     log(...args) {
         if (this.debug) {
@@ -155,5 +185,13 @@ export const logger = {
             errorElement.textContent = '';
             errorElement.classList.remove('show');
         }
+    },
+    
+    // Add a method to dump the last N log entries
+    dumpRecentLogs(count = 50) {
+        const logs = this.logHistory.slice(-count);
+        return logs.map(log => 
+            `[${log.timestamp.toISOString()}] [${log.level}] ${log.message}`
+        ).join('\n');
     }
 };
