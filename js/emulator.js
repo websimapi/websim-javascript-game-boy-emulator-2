@@ -12,7 +12,7 @@ class GameBoyEmulator {
         this.canvas = document.getElementById('gameboy-screen');
         this.ctx = this.canvas.getContext('2d');
         
-        // Initialize components with placeholder references
+        // Initialize components
         this.mmu = new MMU();
         this.cartridge = new Cartridge(this.mmu);
         this.gpu = new GPU(this.mmu, this.ctx);
@@ -23,9 +23,6 @@ class GameBoyEmulator {
         
         // Link components with each other
         this.setupInterconnections();
-        
-        // Complete initialization after components are connected
-        this.finalizeInitialization();
         
         // Emulator state
         this.isRunning = false;
@@ -70,20 +67,12 @@ class GameBoyEmulator {
             this.timer.onTimerOverflow = () => this.cpu.requestInterrupt(2); // Timer interrupt
             this.input.onButtonPress = () => this.cpu.requestInterrupt(4); // Joypad interrupt
             
+            // Initialize GPU components now that MMU is connected
+            this.gpu.initializeComponents();
+            
             logger.log('Components interconnected successfully');
         } catch (error) {
             logger.error('Failed to setup component interconnections:', error);
-            this.lastError = error;
-        }
-    }
-
-    finalizeInitialization() {
-        try {
-            // Now that components are connected, we can safely initialize tile cache
-            this.gpu.buildTileCache();
-            logger.log('GPU tile cache initialized');
-        } catch (error) {
-            logger.error('Failed to initialize GPU tile cache:', error);
             this.lastError = error;
         }
     }
@@ -146,6 +135,9 @@ class GameBoyEmulator {
             
             // Reset emulator
             this.reset();
+            
+            // Ensure GPU has built its tile cache
+            this.gpu.buildTileCache();
             
             // Enable control buttons
             document.getElementById('pause-resume').disabled = false;
@@ -331,15 +323,20 @@ class GameBoyEmulator {
         
         // Reset all components
         try {
-            this.cpu.reset();
             this.mmu.reset();
-            this.gpu.reset();
+            this.cpu.reset();
             this.timer.reset();
             this.apu.reset();
+            this.gpu.reset();
+            this.input.reset();
             
             // Reload cartridge if available
             if (this.cartridge.isLoaded()) {
                 this.cartridge.reload();
+                
+                // Build tile cache after cartridge is loaded
+                this.gpu.buildTileCache();
+                
                 logger.log('Cartridge reloaded');
             }
             
@@ -384,6 +381,9 @@ class GameBoyEmulator {
             const lcdControl = this.mmu.read(0xFF40);
             const lcdStatus = this.mmu.read(0xFF41);
             
+            // Get GPU debug state
+            const gpuState = this.gpu.getDebugState();
+            
             let html = `
                 <div><strong>PC:</strong> 0x${toHex4(cpuState.pc)} (Bank: ${this.cartridge.romBank})</div>
                 <div><strong>SP:</strong> 0x${toHex4(cpuState.sp)}</div>
@@ -405,10 +405,15 @@ class GameBoyEmulator {
                 <div><strong>IF:</strong> 0x${toHex2(interruptFlags)} [${interruptFlags.toString(2).padStart(8, '0')}]</div>
                 <div><strong>Cycles:</strong> ${cpuState.cycles}</div>
                 <div><strong>FPS:</strong> ${this.fps}</div>
-                <div><strong>LCDC:</strong> 0x${toHex2(lcdControl)} [${lcdControl.toString(2).padStart(8, '0')}]</div>
-                <div><strong>STAT:</strong> 0x${toHex2(lcdStatus)} [${lcdStatus.toString(2).padStart(8, '0')}]</div>
-                <div><strong>LY:</strong> ${this.mmu.read(0xFF44)}</div>
-                <div><strong>GPU Mode:</strong> ${this.gpu.mode}</div>
+                <hr/>
+                <div><strong>GPU Mode:</strong> ${gpuState.mode}</div>
+                <div><strong>Scanline:</strong> ${gpuState.scanline}</div>
+                <div><strong>LCD Enabled:</strong> ${gpuState.lcdEnabled ? 'Yes' : 'No'}</div>
+                <div><strong>LCDC:</strong> 0x${toHex2(gpuState.lcdControl)} [${gpuState.lcdControl.toString(2).padStart(8, '0')}]</div>
+                <div><strong>STAT:</strong> 0x${toHex2(gpuState.lcdStatus)} [${gpuState.lcdStatus.toString(2).padStart(8, '0')}]</div>
+                <div><strong>SCY/SCX:</strong> ${gpuState.scrollY}/${gpuState.scrollX}</div>
+                <div><strong>WY/WX:</strong> ${gpuState.windowY}/${gpuState.windowX}</div>
+                <div><strong>Components Init:</strong> ${gpuState.componentsInitialized ? 'Yes' : 'No'}</div>
             `;
             
             debugElement.innerHTML = html;
@@ -446,6 +451,7 @@ class GameBoyEmulator {
         if (statusElement) {
             statusElement.textContent = message;
         }
+        logger.log(`Status: ${message}`);
     }
 }
 

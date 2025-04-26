@@ -33,25 +33,42 @@ export class GPU {
         // Counter for timing
         this.modeClock = 0;
         
-        // Initialize renderers and managers
-        this.tileManager = new TileManager(this);
-        this.paletteManager = new PaletteManager(this);
-        this.bgRenderer = new BackgroundRenderer(this);
-        this.windowRenderer = new WindowRenderer(this);
-        this.spriteRenderer = new SpriteRenderer(this);
+        // Debug flags
+        this.frameCount = 0;
+        this.lastRenderTime = 0;
+        
+        // Managers and renderers - initialized but not used until MMU is properly connected
+        this.tileManager = null;
+        this.paletteManager = null;
+        this.bgRenderer = null;
+        this.windowRenderer = null;
+        this.spriteRenderer = null;
         
         // Callbacks for interrupts
         this.onVBlank = null;
         this.onStat = null;
         
-        // Initialize basic state but don't build tile cache yet
+        // Initialize basic state
         this.clearFramebuffer();
         this.mode = 0;
         this.scanline = 0;
         this.modeClock = 0;
     }
     
+    initializeComponents() {
+        if (!this.tileManager) {
+            this.tileManager = new TileManager(this);
+            this.paletteManager = new PaletteManager(this);
+            this.bgRenderer = new BackgroundRenderer(this);
+            this.windowRenderer = new WindowRenderer(this);
+            this.spriteRenderer = new SpriteRenderer(this);
+            logger.log('GPU components initialized');
+        }
+    }
+    
     reset() {
+        logger.log('GPU reset');
+        
         // Clear framebuffer
         this.clearFramebuffer();
         
@@ -59,33 +76,60 @@ export class GPU {
         this.mode = 0;
         this.scanline = 0;
         this.modeClock = 0;
+        this.frameCount = 0;
         
-        // Rebuild tile cache
-        this.tileManager.buildTileCache();
+        // Initialize components if needed
+        this.initializeComponents();
+        
+        // Rebuild tile cache if possible
+        if (this.tileManager && this.mmu) {
+            try {
+                this.tileManager.buildTileCache();
+                logger.log('Tile cache rebuilt');
+            } catch (error) {
+                logger.error('Failed to build tile cache:', error);
+            }
+        }
     }
     
     clearFramebuffer() {
-        // Fill framebuffer with default background color
-        const color = this.paletteManager.getDefaultColor();
+        // Fill framebuffer with light green color (GB default)
+        const defaultColor = [155, 188, 15, 255]; // Light green
         
         for (let i = 0; i < this.WIDTH * this.HEIGHT; i++) {
             const idx = i * 4;
-            this.framebuffer[idx] = color[0];     // R
-            this.framebuffer[idx + 1] = color[1]; // G
-            this.framebuffer[idx + 2] = color[2]; // B
-            this.framebuffer[idx + 3] = color[3]; // A
+            this.framebuffer[idx] = defaultColor[0];     // R
+            this.framebuffer[idx + 1] = defaultColor[1]; // G
+            this.framebuffer[idx + 2] = defaultColor[2]; // B
+            this.framebuffer[idx + 3] = defaultColor[3]; // A
         }
         
         // Update canvas
-        this.ctx.putImageData(this.imageData, 0, 0);
+        if (this.ctx) {
+            this.ctx.putImageData(this.imageData, 0, 0);
+        }
     }
     
     buildTileCache() {
-        this.tileManager.buildTileCache();
+        // Initialize components if needed
+        this.initializeComponents();
+        
+        if (this.tileManager && this.mmu) {
+            try {
+                logger.log('Building tile cache');
+                this.tileManager.buildTileCache();
+            } catch (error) {
+                logger.error('Failed to build tile cache:', error);
+            }
+        } else {
+            logger.warn('Cannot build tile cache, components not initialized');
+        }
     }
     
     updateTileData(addr) {
-        this.tileManager.updateTileData(addr);
+        if (this.tileManager) {
+            this.tileManager.updateTileData(addr);
+        }
     }
     
     updateOAM(oamAddr) {
@@ -98,17 +142,29 @@ export class GPU {
     }
     
     setLCDStatus(isEnabled) {
+        logger.log(`LCD ${isEnabled ? 'enabled' : 'disabled'}`);
+        
         if (isEnabled) {
             // LCD was turned on
             this.mode = 2; // Start with OAM scan
             this.scanline = 0;
             this.modeClock = 0;
+            
+            // Write initial value to LY register
+            if (this.mmu) {
+                this.mmu.write(0xFF44, 0);
+            }
         } else {
             // LCD was turned off
             this.mode = 0;
             this.scanline = 0;
             this.modeClock = 0;
             this.clearFramebuffer();
+            
+            // Reset LY register
+            if (this.mmu) {
+                this.mmu.write(0xFF44, 0);
+            }
         }
         
         // Update STAT register
@@ -116,6 +172,8 @@ export class GPU {
     }
     
     updateSTATRegister() {
+        if (!this.mmu) return;
+        
         // Get current STAT value
         let stat = this.mmu.read(0xFF41);
         
@@ -150,11 +208,16 @@ export class GPU {
     
     step(cycles) {
         // Check if LCD is enabled
+        if (!this.mmu) return;
+        
         const lcdc = this.mmu.read(0xFF40);
         if ((lcdc & 0x80) === 0) {
             // LCD is disabled, do nothing
             return;
         }
+        
+        // Make sure components are initialized
+        this.initializeComponents();
         
         // Update the clock counter
         this.modeClock += cycles;
@@ -177,6 +240,15 @@ export class GPU {
                         
                         // Render the entire frame to canvas
                         this.renderFrame();
+                        
+                        // Log frame rate periodically
+                        this.frameCount++;
+                        const now = performance.now();
+                        if (now - this.lastRenderTime >= 1000) {
+                            logger.log(`FPS: ${this.frameCount}`);
+                            this.frameCount = 0;
+                            this.lastRenderTime = now;
+                        }
                     } else {
                         // Move back to OAM scan for the next scanline
                         this.mode = 2;
@@ -224,7 +296,11 @@ export class GPU {
                     this.mode = 0;
                     
                     // Render the current scanline
-                    this.renderScanline();
+                    try {
+                        this.renderScanline();
+                    } catch (error) {
+                        logger.error(`Error rendering scanline ${this.scanline}:`, error);
+                    }
                     
                     // Update STAT register
                     this.updateSTATRegister();
@@ -234,25 +310,67 @@ export class GPU {
     }
     
     renderScanline() {
+        if (!this.mmu) return;
+        
         const lcdc = this.mmu.read(0xFF40);
         
         // Check if background is enabled
         if (lcdc & 0x01) {
-            this.bgRenderer.renderBackground(this.scanline);
+            try {
+                this.bgRenderer.renderBackground(this.scanline);
+            } catch (error) {
+                logger.error('Error rendering background:', error);
+            }
         }
         
         // Check if window is enabled
         if ((lcdc & 0x20) && this.scanline >= this.mmu.read(0xFF4A)) {
-            this.windowRenderer.renderWindow(this.scanline);
+            try {
+                this.windowRenderer.renderWindow(this.scanline);
+            } catch (error) {
+                logger.error('Error rendering window:', error);
+            }
         }
         
         // Check if sprites are enabled
         if (lcdc & 0x02) {
-            this.spriteRenderer.renderSprites(this.scanline);
+            try {
+                this.spriteRenderer.renderSprites(this.scanline);
+            } catch (error) {
+                logger.error('Error rendering sprites:', error);
+            }
         }
     }
     
     renderFrame() {
-        this.ctx.putImageData(this.imageData, 0, 0);
+        if (!this.ctx) return;
+        
+        try {
+            this.ctx.putImageData(this.imageData, 0, 0);
+            logger.log(`Frame rendered (scanline: ${this.scanline}, mode: ${this.mode})`);
+        } catch (error) {
+            logger.error('Error rendering frame to canvas:', error);
+        }
+    }
+    
+    // Debug method to get detailed GPU state
+    getDebugState() {
+        return {
+            mode: this.mode,
+            scanline: this.scanline,
+            modeClock: this.modeClock,
+            frameCount: this.frameCount,
+            lcdEnabled: this.mmu ? (this.mmu.read(0xFF40) & 0x80) !== 0 : false,
+            lcdControl: this.mmu ? this.mmu.read(0xFF40) : 0,
+            lcdStatus: this.mmu ? this.mmu.read(0xFF41) : 0,
+            scrollX: this.mmu ? this.mmu.read(0xFF43) : 0,
+            scrollY: this.mmu ? this.mmu.read(0xFF42) : 0,
+            windowX: this.mmu ? this.mmu.read(0xFF4B) : 0,
+            windowY: this.mmu ? this.mmu.read(0xFF4A) : 0,
+            bgPalette: this.mmu ? this.mmu.read(0xFF47) : 0,
+            obp0: this.mmu ? this.mmu.read(0xFF48) : 0,
+            obp1: this.mmu ? this.mmu.read(0xFF49) : 0,
+            componentsInitialized: !!(this.tileManager && this.bgRenderer && this.windowRenderer && this.spriteRenderer)
+        };
     }
 }

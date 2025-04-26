@@ -14,6 +14,10 @@ export class TileManager {
     }
     
     buildTileCache() {
+        if (!this.mmu) {
+            throw new Error('MMU not available for tile cache building');
+        }
+        
         // Each tile is 16 bytes, representing an 8x8 grid of 2-bit pixels
         for (let tileIdx = 0; tileIdx < 384; tileIdx++) {
             const tileAddr = 0x8000 + (tileIdx * 16);
@@ -22,6 +26,8 @@ export class TileManager {
     }
     
     updateTileInCache(tileIdx, tileAddr) {
+        if (!this.mmu) return;
+        
         const tile = this.tileCache[tileIdx];
         
         // Each tile is 8x8 pixels, with 2 bits per pixel
@@ -56,6 +62,9 @@ export class TileManager {
     }
     
     getTile(tileIdx) {
-        return this.tileCache[tileIdx];
+        if (tileIdx >= 0 && tileIdx < this.tileCache.length) {
+            return this.tileCache[tileIdx];
+        }
+        return this.tileCache[0]; // Default to first tile if out of bounds
     }
 }
