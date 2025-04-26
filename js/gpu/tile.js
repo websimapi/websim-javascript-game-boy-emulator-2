@@ -1,0 +1,61 @@
+// Tile management for the GPU
+export class TileManager {
+    constructor(gpu) {
+        this.gpu = gpu;
+        this.mmu = gpu.mmu;
+        
+        // Tile cache - to avoid recalculating tile data
+        this.tileCache = new Array(384); // 384 tiles (3 banks of 128 tiles)
+        
+        // Initialize tile cache
+        for (let i = 0; i < 384; i++) {
+            this.tileCache[i] = new Uint8Array(8 * 8); // 8x8 pixels per tile
+        }
+    }
+    
+    buildTileCache() {
+        // Each tile is 16 bytes, representing an 8x8 grid of 2-bit pixels
+        for (let tileIdx = 0; tileIdx < 384; tileIdx++) {
+            const tileAddr = 0x8000 + (tileIdx * 16);
+            this.updateTileInCache(tileIdx, tileAddr);
+        }
+    }
+    
+    updateTileInCache(tileIdx, tileAddr) {
+        const tile = this.tileCache[tileIdx];
+        
+        // Each tile is 8x8 pixels, with 2 bits per pixel
+        // The bits are stored in two separate bytes - lower bit and upper bit
+        for (let y = 0; y < 8; y++) {
+            const addr = tileAddr + (y * 2);
+            const lowByte = this.mmu.read(addr);
+            const highByte = this.mmu.read(addr + 1);
+            
+            for (let x = 0; x < 8; x++) {
+                // Calculate pixel value (0-3)
+                const lowBit = (lowByte >> (7 - x)) & 1;
+                const highBit = (highByte >> (7 - x)) & 1;
+                const pixelValue = (highBit << 1) | lowBit;
+                
+                // Store in the tile cache
+                tile[y * 8 + x] = pixelValue;
+            }
+        }
+    }
+    
+    updateTileData(addr) {
+        // Only tile data from 0x8000 to 0x97FF is affected
+        if (addr >= 0x8000 && addr < 0x9800) {
+            // Calculate which tile needs to be updated
+            const tileIdx = Math.floor((addr - 0x8000) / 16);
+            const tileAddr = 0x8000 + (tileIdx * 16);
+            
+            // Update the tile in the cache
+            this.updateTileInCache(tileIdx, tileAddr);
+        }
+    }
+    
+    getTile(tileIdx) {
+        return this.tileCache[tileIdx];
+    }
+}
