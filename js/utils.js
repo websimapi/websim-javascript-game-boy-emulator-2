@@ -53,19 +53,107 @@ export function toHex4(num) {
     return num.toString(16).padStart(4, '0').toUpperCase();
 }
 
-// Debug logger
+// Format a byte array as a multiline hex dump string
+export function formatHexDump(data, offset = 0, length = 0x100, bytesPerLine = 16) {
+    let result = '';
+    const end = Math.min(offset + length, data.length);
+    
+    for (let i = offset; i < end; i += bytesPerLine) {
+        let line = toHex4(i) + ': ';
+        
+        for (let j = 0; j < bytesPerLine; j++) {
+            if (i + j < end) {
+                line += toHex2(data[i + j]) + ' ';
+            } else {
+                line += '   ';
+            }
+            
+            if (j === 7) {
+                line += ' '; // Extra space in the middle
+            }
+        }
+        
+        line += ' |';
+        
+        for (let j = 0; j < bytesPerLine; j++) {
+            if (i + j < end) {
+                const char = data[i + j];
+                // Show printable ASCII characters, otherwise show a dot
+                line += (char >= 0x20 && char <= 0x7E) ? String.fromCharCode(char) : '.';
+            } else {
+                line += ' ';
+            }
+        }
+        
+        line += '|';
+        result += line + '\n';
+    }
+    
+    return result;
+}
+
+// Debug logger with enhanced capabilities
 export const logger = {
-    debug: false,
+    debug: true, // Set to true for development
+    logHistory: [],
+    maxLogHistory: 100,
+    
     log(...args) {
         if (this.debug) {
-            console.log(...args);
+            console.log(`[INFO] ${new Date().toISOString()}:`, ...args);
+            this.addToHistory('INFO', args);
         }
     },
+    
     error(...args) {
-        console.error(...args);
+        console.error(`[ERROR] ${new Date().toISOString()}:`, ...args);
+        this.addToHistory('ERROR', args);
+        
+        // Also display in the UI if available
+        this.updateErrorUI(args.join(' '));
     },
+    
     warn(...args) {
-        console.warn(...args);
+        console.warn(`[WARN] ${new Date().toISOString()}:`, ...args);
+        this.addToHistory('WARN', args);
+    },
+    
+    addToHistory(level, args) {
+        const message = args.map(arg => 
+            typeof arg === 'object' ? JSON.stringify(arg) : String(arg)
+        ).join(' ');
+        
+        this.logHistory.push({
+            timestamp: new Date(),
+            level,
+            message
+        });
+        
+        // Trim history if needed
+        if (this.logHistory.length > this.maxLogHistory) {
+            this.logHistory.shift();
+        }
+    },
+    
+    getLogHistory() {
+        return this.logHistory;
+    },
+    
+    updateErrorUI(message) {
+        // Update error display in the UI if element exists
+        const errorElement = document.getElementById('debug-error');
+        if (errorElement) {
+            errorElement.textContent = message;
+            errorElement.classList.add('show');
+        }
+    },
+    
+    clearErrorUI() {
+        // Clear error display in the UI
+        const errorElement = document.getElementById('debug-error');
+        if (errorElement) {
+            errorElement.textContent = '';
+            errorElement.classList.remove('show');
+        }
     }
 };
-

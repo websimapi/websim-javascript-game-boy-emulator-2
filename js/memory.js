@@ -1,4 +1,4 @@
-import { logger } from 'utils';
+import { logger, formatHexDump } from 'utils';
 
 export class MMU {
     constructor() {
@@ -78,6 +78,7 @@ export class MMU {
     
     connectComponents(components) {
         this.components = components;
+        logger.log('MMU connected to components');
     }
     
     // Read a byte from memory
@@ -169,24 +170,30 @@ export class MMU {
         
         if (addr <= 0x7FFF) {
             // ROM - Cartridge ROM, possibly a bank switch
-            this.components.cartridge.write(addr, value);
+            if (this.components && this.components.cartridge) {
+                this.components.cartridge.write(addr, value);
+            }
         } 
         else if (addr <= 0x9FFF) {
             // VRAM
-            const gpuMode = this.components.gpu.getMode();
-            if (gpuMode === 3) {
-                logger.log("Warning: VRAM write during pixel transfer ignored");
-                return; // Cannot write to VRAM during pixel transfer
+            if (this.components && this.components.gpu) {
+                const gpuMode = this.components.gpu.getMode();
+                if (gpuMode === 3) {
+                    logger.log("Warning: VRAM write during pixel transfer ignored");
+                    return; // Cannot write to VRAM during pixel transfer
+                }
             }
             this.vram[addr - 0x8000] = value;
             // Notify GPU of tile data update if in tile address range
-            if (addr >= 0x8000 && addr < 0x9800) {
+            if (addr >= 0x8000 && addr < 0x9800 && this.components && this.components.gpu) {
                 this.components.gpu.updateTileData(addr);
             }
         } 
         else if (addr <= 0xBFFF) {
             // External RAM (in cartridge)
-            this.components.cartridge.write(addr, value);
+            if (this.components && this.components.cartridge) {
+                this.components.cartridge.write(addr, value);
+            }
         } 
         else if (addr <= 0xDFFF) {
             // Work RAM
@@ -198,14 +205,18 @@ export class MMU {
         } 
         else if (addr <= 0xFE9F) {
             // OAM
-            const gpuMode = this.components.gpu.getMode();
-            if (gpuMode === 2 || gpuMode === 3) {
-                logger.log("Warning: OAM write during scanning or pixel transfer ignored");
-                return; // Cannot write to OAM during these modes
+            if (this.components && this.components.gpu) {
+                const gpuMode = this.components.gpu.getMode();
+                if (gpuMode === 2 || gpuMode === 3) {
+                    logger.log("Warning: OAM write during scanning or pixel transfer ignored");
+                    return; // Cannot write to OAM during these modes
+                }
             }
             this.oam[addr - 0xFE00] = value;
             // Notify GPU of OAM update
-            this.components.gpu.updateOAM(addr - 0xFE00);
+            if (this.components && this.components.gpu) {
+                this.components.gpu.updateOAM(addr - 0xFE00);
+            }
         } 
         else if (addr <= 0xFEFF) {
             // Not usable area
@@ -218,19 +229,25 @@ export class MMU {
             // Handle special I/O registers
             switch (addr) {
                 case 0xFF00: // JOYP - Joypad
-                    this.components.input.writeJoypadRegister(value);
+                    if (this.components && this.components.input) {
+                        this.components.input.writeJoypadRegister(value);
+                    }
                     break;
                     
                 case 0xFF04: // DIV - Divider Register
                     // Writing any value to DIV resets it to 0
                     this.io[0x04] = 0;
-                    this.components.timer.resetDivider();
+                    if (this.components && this.components.timer) {
+                        this.components.timer.resetDivider();
+                    }
                     break;
                     
                 case 0xFF07: // TAC - Timer Control
                     // Writing to TAC may change the timer frequency
                     this.io[0x07] = value;
-                    this.components.timer.updateTimerFrequency();
+                    if (this.components && this.components.timer) {
+                        this.components.timer.updateTimerFrequency();
+                    }
                     break;
                     
                 case 0xFF40: // LCDC - LCD Control
@@ -242,7 +259,7 @@ export class MMU {
                     this.io[0x40] = value;
                     
                     // Notify GPU if LCD status changed
-                    if (wasLCDEnabled !== isLCDEnabled) {
+                    if (wasLCDEnabled !== isLCDEnabled && this.components && this.components.gpu) {
                         this.components.gpu.setLCDStatus(isLCDEnabled);
                     }
                     break;
@@ -270,7 +287,9 @@ export class MMU {
                 case 0xFF24: case 0xFF25: // Sound control
                 case 0xFF26: // Sound on/off
                     this.io[ioAddr] = value;
-                    this.components.apu.writeRegister(addr, value);
+                    if (this.components && this.components.apu) {
+                        this.components.apu.writeRegister(addr, value);
+                    }
                     break;
                     
                 default:
@@ -313,24 +332,28 @@ export class MMU {
         
         // Store the value in the DMA register
         this.io[0x46] = value;
+        
+        logger.log(`DMA transfer from 0x${sourceStart.toString(16).toUpperCase()} to 0xFE00`);
     }
     
     // Debug method to dump memory
     dumpMemory(start, length) {
-        let result = "";
-        for (let i = 0; i < length; i += 16) {
-            const addr = start + i;
-            let line = `${addr.toString(16).padStart(4, '0').toUpperCase()}: `;
+        try {
+            // Create an array to hold memory contents
+            const memoryBytes = new Uint8Array(length);
             
-            for (let j = 0; j < 16; j++) {
-                if (i + j < length) {
-                    const value = this.read(addr + j);
-                    line += value.toString(16).padStart(2, '0').toUpperCase() + " ";
+            // Read memory contents
+            for (let i = 0; i < length; i++) {
+                if (start + i < 0x10000) { // Ensure address is valid
+                    memoryBytes[i] = this.read(start + i);
                 }
             }
             
-            result += line + "\n";
+            // Format as hex dump
+            return formatHexDump(memoryBytes, 0, length, 16);
+        } catch (error) {
+            logger.error('Error dumping memory:', error);
+            return `Error dumping memory: ${error.message}`;
         }
-        return result;
     }
 }

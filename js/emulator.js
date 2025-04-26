@@ -5,7 +5,7 @@ import { Cartridge } from 'cartridge';
 import { Input } from 'input';
 import { APU } from 'audio';
 import { Timer } from 'timer';
-import { logger } from 'utils';
+import { logger, formatHexDump, toHex2, toHex4 } from 'utils';
 
 class GameBoyEmulator {
     constructor() {
@@ -32,36 +32,60 @@ class GameBoyEmulator {
         this.isPaused = false;
         this.frameID = null;
         this.debugMode = false;
+        this.lastFrameTime = 0;
+        this.frameCount = 0;
+        this.fps = 0;
+        
+        // Error state
+        this.lastError = null;
         
         // UI elements
         this.setupUI();
+        
+        // Log initialization
+        logger.log('GameBoy emulator initialized');
+        this.updateDebugStatus('Emulator initialized. Ready to load ROM.');
     }
     
     setupInterconnections() {
-        // Connect components to each other
-        this.mmu.connectComponents({
-            cpu: this.cpu,
-            gpu: this.gpu,
-            cartridge: this.cartridge,
-            input: this.input,
-            apu: this.apu,
-            timer: this.timer
-        });
-        
-        // Set up interrupt handling
-        this.gpu.onVBlank = () => {
-            this.cpu.requestInterrupt(0); // V-Blank interrupt
-            this.drawDebugInfo();
-        };
-        
-        this.gpu.onStat = () => this.cpu.requestInterrupt(1); // STAT interrupt
-        this.timer.onTimerOverflow = () => this.cpu.requestInterrupt(2); // Timer interrupt
-        this.input.onButtonPress = () => this.cpu.requestInterrupt(4); // Joypad interrupt
+        try {
+            // Connect components to each other
+            this.mmu.connectComponents({
+                cpu: this.cpu,
+                gpu: this.gpu,
+                cartridge: this.cartridge,
+                input: this.input,
+                apu: this.apu,
+                timer: this.timer
+            });
+            
+            // Set up interrupt handling
+            this.gpu.onVBlank = () => {
+                this.cpu.requestInterrupt(0); // V-Blank interrupt
+                this.drawDebugInfo();
+                this.calculateFPS();
+            };
+            
+            this.gpu.onStat = () => this.cpu.requestInterrupt(1); // STAT interrupt
+            this.timer.onTimerOverflow = () => this.cpu.requestInterrupt(2); // Timer interrupt
+            this.input.onButtonPress = () => this.cpu.requestInterrupt(4); // Joypad interrupt
+            
+            logger.log('Components interconnected successfully');
+        } catch (error) {
+            logger.error('Failed to setup component interconnections:', error);
+            this.lastError = error;
+        }
     }
 
     finalizeInitialization() {
-        // Now that components are connected, we can safely initialize tile cache
-        this.gpu.buildTileCache();
+        try {
+            // Now that components are connected, we can safely initialize tile cache
+            this.gpu.buildTileCache();
+            logger.log('GPU tile cache initialized');
+        } catch (error) {
+            logger.error('Failed to initialize GPU tile cache:', error);
+            this.lastError = error;
+        }
     }
     
     setupUI() {
@@ -94,25 +118,93 @@ class GameBoyEmulator {
             document.getElementById('debug-panel').classList.toggle('show', this.debugMode);
             document.getElementById('toggle-debug').textContent = 
                 this.debugMode ? 'Hide Debug Info' : 'Show Debug Info';
+            
+            // Update debug info immediately if shown
+            if (this.debugMode) {
+                this.drawDebugInfo();
+                this.updateMemoryDump();
+            }
         });
     }
     
     async loadROM(file) {
+        // Clear previous error
+        logger.clearErrorUI();
+        
+        // Show loading indicator
+        const loadingIndicator = document.getElementById('loading-indicator');
+        loadingIndicator.style.display = 'block';
+        
+        // Update debug status
+        this.updateDebugStatus(`Loading ROM: ${file.name}...`);
+        
         try {
+            logger.log(`Attempting to load ROM: ${file.name} (${file.size} bytes)`);
+            
+            // Load the ROM data
             const romData = await this.cartridge.loadFromFile(file);
+            
+            // Reset emulator
             this.reset();
+            
+            // Enable control buttons
             document.getElementById('pause-resume').disabled = false;
             document.getElementById('reset').disabled = false;
+            
+            // Log ROM information
             logger.log(`ROM loaded: ${file.name}`);
             logger.log(`ROM type: ${this.cartridge.getROMTypeName()}`);
             logger.log(`ROM size: ${(romData.byteLength / 1024).toFixed(1)}KB`);
             
+            // Display ROM information in debug panel
+            this.displayROMInfo();
+            
+            // Hide loading indicator
+            loadingIndicator.style.display = 'none';
+            
+            // Update debug status
+            this.updateDebugStatus(`ROM "${file.name}" loaded successfully. Emulation running.`);
+            
             // Start emulation
             this.start();
         } catch (error) {
+            // Hide loading indicator
+            loadingIndicator.style.display = 'none';
+            
+            // Log and display error
             logger.error('Failed to load ROM:', error);
+            this.lastError = error;
+            
+            // Update debug status
+            this.updateDebugStatus(`Error loading ROM: ${error.message}`);
+            
+            // Show alert
             alert(`Failed to load ROM: ${error.message}`);
         }
+    }
+    
+    displayROMInfo() {
+        const infoElement = document.getElementById('debug-rom-info');
+        if (!infoElement || !this.cartridge.isLoaded()) return;
+        
+        // Get ROM information
+        const romInfo = this.cartridge.getROMInfo();
+        
+        // Create HTML for ROM info display
+        let html = `
+            <div><strong>Title:</strong> ${romInfo.title}</div>
+            <div><strong>Type:</strong> ${romInfo.type} (${romInfo.mbcType})</div>
+            <div><strong>ROM Size:</strong> ${romInfo.romSize} KB (${romInfo.romBanks} banks)</div>
+            <div><strong>RAM Size:</strong> ${romInfo.ramSize} KB (${romInfo.ramBanks} banks)</div>
+            <div><strong>Region:</strong> ${romInfo.region}</div>
+            <div><strong>Version:</strong> ${romInfo.version}</div>
+            <div><strong>CGB Flag:</strong> ${romInfo.cgbFlag}</div>
+            <div><strong>SGB Flag:</strong> ${romInfo.sgbFlag}</div>
+            <div><strong>Current ROM Bank:</strong> <span id="current-rom-bank">${this.cartridge.romBank}</span></div>
+            <div><strong>Current RAM Bank:</strong> <span id="current-ram-bank">${this.cartridge.ramBank}</span></div>
+        `;
+        
+        infoElement.innerHTML = html;
     }
     
     start() {
@@ -122,32 +214,90 @@ class GameBoyEmulator {
         this.isPaused = false;
         document.getElementById('pause-resume').textContent = 'Pause';
         
+        logger.log('Starting emulation');
+        
         // Start the emulation loop
+        this.lastFrameTime = performance.now();
+        this.frameCount = 0;
         this.runFrame();
     }
     
     runFrame() {
-        // Run enough cycles for one frame (~70224 cycles at 4.19MHz)
-        const cyclesPerFrame = 70224;
-        let cycles = 0;
-        
-        while (cycles < cyclesPerFrame) {
-            const cpuCycles = this.cpu.step();
-            cycles += cpuCycles;
+        try {
+            // Run enough cycles for one frame (~70224 cycles at 4.19MHz)
+            const cyclesPerFrame = 70224;
+            let cycles = 0;
             
-            // Update GPU
-            this.gpu.step(cpuCycles);
+            while (cycles < cyclesPerFrame) {
+                const cpuCycles = this.cpu.step();
+                cycles += cpuCycles;
+                
+                // Update GPU
+                this.gpu.step(cpuCycles);
+                
+                // Update Timer
+                this.timer.step(cpuCycles);
+                
+                // Update APU (audio)
+                this.apu.step(cpuCycles);
+            }
             
-            // Update Timer
-            this.timer.step(cpuCycles);
+            // Update ROM bank information if in debug mode
+            if (this.debugMode) {
+                const romBankElement = document.getElementById('current-rom-bank');
+                const ramBankElement = document.getElementById('current-ram-bank');
+                
+                if (romBankElement) romBankElement.textContent = this.cartridge.romBank;
+                if (ramBankElement) ramBankElement.textContent = this.cartridge.ramBank;
+            }
             
-            // Update APU (audio)
-            this.apu.step(cpuCycles);
+            // Schedule next frame if still running
+            if (this.isRunning && !this.isPaused) {
+                this.frameID = requestAnimationFrame(() => this.runFrame());
+            }
+        } catch (error) {
+            this.handleRuntimeError(error);
         }
+    }
+    
+    handleRuntimeError(error) {
+        logger.error('Runtime error in emulation:', error);
+        this.lastError = error;
         
-        // Schedule next frame if still running
-        if (this.isRunning && !this.isPaused) {
-            this.frameID = requestAnimationFrame(() => this.runFrame());
+        // Pause emulation
+        this.pause();
+        
+        // Update status
+        this.updateDebugStatus(`Emulation stopped due to error: ${error.message}`);
+        
+        // Force show debug panel
+        this.debugMode = true;
+        document.getElementById('debug-panel').classList.add('show');
+        document.getElementById('toggle-debug').textContent = 'Hide Debug Info';
+        
+        // Update debug info
+        this.drawDebugInfo();
+        this.updateMemoryDump();
+        
+        // Display stack trace if available
+        if (error.stack) {
+            logger.log('Error stack trace:', error.stack);
+        }
+    }
+    
+    calculateFPS() {
+        this.frameCount++;
+        const now = performance.now();
+        const elapsed = now - this.lastFrameTime;
+        
+        // Update FPS every second
+        if (elapsed >= 1000) {
+            this.fps = Math.round((this.frameCount * 1000) / elapsed);
+            this.lastFrameTime = now;
+            this.frameCount = 0;
+            
+            // Log FPS
+            logger.log(`Current FPS: ${this.fps}`);
         }
     }
     
@@ -158,15 +308,21 @@ class GameBoyEmulator {
         }
         this.isPaused = true;
         document.getElementById('pause-resume').textContent = 'Resume';
+        logger.log('Emulation paused');
+        this.updateDebugStatus('Emulation paused.');
     }
     
     resume() {
         this.isPaused = false;
         document.getElementById('pause-resume').textContent = 'Pause';
+        logger.log('Emulation resumed');
+        this.updateDebugStatus('Emulation running.');
         this.runFrame();
     }
     
     reset() {
+        logger.log('Resetting emulator');
+        
         // Stop current emulation
         if (this.frameID) {
             cancelAnimationFrame(this.frameID);
@@ -174,27 +330,43 @@ class GameBoyEmulator {
         }
         
         // Reset all components
-        this.cpu.reset();
-        this.mmu.reset();
-        this.gpu.reset();
-        this.timer.reset();
-        this.apu.reset();
-        
-        // Reload cartridge if available
-        if (this.cartridge.isLoaded()) {
-            this.cartridge.reload();
-        }
-        
-        // Clear screen
-        this.ctx.fillStyle = '#9bbc0f';
-        this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
-        
-        // Update UI
-        if (this.cartridge.isLoaded()) {
-            this.isRunning = false;
-            this.isPaused = false;
-            document.getElementById('pause-resume').textContent = 'Pause';
-            this.start();
+        try {
+            this.cpu.reset();
+            this.mmu.reset();
+            this.gpu.reset();
+            this.timer.reset();
+            this.apu.reset();
+            
+            // Reload cartridge if available
+            if (this.cartridge.isLoaded()) {
+                this.cartridge.reload();
+                logger.log('Cartridge reloaded');
+            }
+            
+            // Clear screen
+            this.ctx.fillStyle = '#9bbc0f';
+            this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+            
+            // Update UI
+            if (this.cartridge.isLoaded()) {
+                this.isRunning = false;
+                this.isPaused = false;
+                document.getElementById('pause-resume').textContent = 'Pause';
+                this.updateDebugStatus('Emulator reset. Running ROM from start.');
+                this.start();
+            } else {
+                this.updateDebugStatus('Emulator reset. No ROM loaded.');
+            }
+            
+            // Update debug info if panel is shown
+            if (this.debugMode) {
+                this.drawDebugInfo();
+                this.updateMemoryDump();
+            }
+        } catch (error) {
+            logger.error('Error during reset:', error);
+            this.lastError = error;
+            this.updateDebugStatus(`Error during reset: ${error.message}`);
         }
     }
     
@@ -202,36 +374,88 @@ class GameBoyEmulator {
         if (!this.debugMode) return;
         
         const debugElement = document.getElementById('debug-registers');
-        const cpuState = this.cpu.getState();
-        const flags = cpuState.flags;
+        if (!debugElement) return;
         
-        let html = `
-            <div>PC: ${cpuState.pc.toString(16).padStart(4, '0').toUpperCase()}</div>
-            <div>SP: ${cpuState.sp.toString(16).padStart(4, '0').toUpperCase()}</div>
-            <div>
-                Registers:
-                A: ${cpuState.a.toString(16).padStart(2, '0').toUpperCase()}
-                B: ${cpuState.b.toString(16).padStart(2, '0').toUpperCase()}
-                C: ${cpuState.c.toString(16).padStart(2, '0').toUpperCase()}
-                D: ${cpuState.d.toString(16).padStart(2, '0').toUpperCase()}
-                E: ${cpuState.e.toString(16).padStart(2, '0').toUpperCase()}
-                H: ${cpuState.h.toString(16).padStart(2, '0').toUpperCase()}
-                L: ${cpuState.l.toString(16).padStart(2, '0').toUpperCase()}
-            </div>
-            <div>
-                Flags: Z:${flags.z ? 1 : 0} N:${flags.n ? 1 : 0} H:${flags.h ? 1 : 0} C:${flags.c ? 1 : 0}
-            </div>
-            <div>Total Cycles: ${this.cpu.cycles}</div>
-            <div>IME: ${cpuState.ime ? 'Enabled' : 'Disabled'}</div>
-            <div>IE: ${this.mmu.read(0xFFFF).toString(2).padStart(8, '0')}</div>
-            <div>IF: ${this.mmu.read(0xFF0F).toString(2).padStart(8, '0')}</div>
-        `;
+        try {
+            const cpuState = this.cpu.getState();
+            const flags = cpuState.flags;
+            const interruptFlags = this.mmu.read(0xFF0F);
+            const interruptEnable = this.mmu.read(0xFFFF);
+            const lcdControl = this.mmu.read(0xFF40);
+            const lcdStatus = this.mmu.read(0xFF41);
+            
+            let html = `
+                <div><strong>PC:</strong> 0x${toHex4(cpuState.pc)} (Bank: ${this.cartridge.romBank})</div>
+                <div><strong>SP:</strong> 0x${toHex4(cpuState.sp)}</div>
+                <div><strong>A:</strong> 0x${toHex2(cpuState.a)}</div>
+                <div><strong>F:</strong> 0x${toHex2(cpuState.f)} [Z:${flags.z ? 1 : 0} N:${flags.n ? 1 : 0} H:${flags.h ? 1 : 0} C:${flags.c ? 1 : 0}]</div>
+                <div><strong>B:</strong> 0x${toHex2(cpuState.b)}</div>
+                <div><strong>C:</strong> 0x${toHex2(cpuState.c)}</div>
+                <div><strong>D:</strong> 0x${toHex2(cpuState.d)}</div>
+                <div><strong>E:</strong> 0x${toHex2(cpuState.e)}</div>
+                <div><strong>H:</strong> 0x${toHex2(cpuState.h)}</div>
+                <div><strong>L:</strong> 0x${toHex2(cpuState.l)}</div>
+                <div><strong>AF:</strong> 0x${toHex4(cpuState.a << 8 | cpuState.f)}</div>
+                <div><strong>BC:</strong> 0x${toHex4(cpuState.b << 8 | cpuState.c)}</div>
+                <div><strong>DE:</strong> 0x${toHex4(cpuState.d << 8 | cpuState.e)}</div>
+                <div><strong>HL:</strong> 0x${toHex4(cpuState.h << 8 | cpuState.l)}</div>
+                <div><strong>IME:</strong> ${cpuState.ime ? 'Enabled' : 'Disabled'}</div>
+                <div><strong>Halted:</strong> ${cpuState.halted ? 'Yes' : 'No'}</div>
+                <div><strong>IE:</strong> 0x${toHex2(interruptEnable)} [${interruptEnable.toString(2).padStart(8, '0')}]</div>
+                <div><strong>IF:</strong> 0x${toHex2(interruptFlags)} [${interruptFlags.toString(2).padStart(8, '0')}]</div>
+                <div><strong>Cycles:</strong> ${cpuState.cycles}</div>
+                <div><strong>FPS:</strong> ${this.fps}</div>
+                <div><strong>LCDC:</strong> 0x${toHex2(lcdControl)} [${lcdControl.toString(2).padStart(8, '0')}]</div>
+                <div><strong>STAT:</strong> 0x${toHex2(lcdStatus)} [${lcdStatus.toString(2).padStart(8, '0')}]</div>
+                <div><strong>LY:</strong> ${this.mmu.read(0xFF44)}</div>
+                <div><strong>GPU Mode:</strong> ${this.gpu.mode}</div>
+            `;
+            
+            debugElement.innerHTML = html;
+            
+            // Update memory dump periodically (once per frame is enough)
+            this.updateMemoryDump();
+        } catch (error) {
+            logger.error('Error updating debug info:', error);
+            debugElement.innerHTML = `<div class="error">Error updating debug info: ${error.message}</div>`;
+        }
+    }
+    
+    updateMemoryDump() {
+        const memoryElement = document.getElementById('debug-memory');
+        if (!memoryElement) return;
         
-        debugElement.innerHTML = html;
+        try {
+            // Get bytes near the PC for memory dump
+            const pc = this.cpu.getState().pc;
+            const startAddr = Math.max(0, pc - 0x40); // Show some context before PC
+            
+            // Try to read memory and format as hex dump
+            const memoryDump = this.mmu.dumpMemory(startAddr, 0x100);
+            memoryElement.textContent = memoryDump;
+            
+            // Highlight PC line if possible (future enhancement)
+        } catch (error) {
+            logger.error('Error updating memory dump:', error);
+            memoryElement.textContent = `Error reading memory: ${error.message}`;
+        }
+    }
+    
+    updateDebugStatus(message) {
+        const statusElement = document.getElementById('debug-status');
+        if (statusElement) {
+            statusElement.textContent = message;
+        }
     }
 }
 
 // Initialize emulator when page loads
 document.addEventListener('DOMContentLoaded', () => {
-    window.emulator = new GameBoyEmulator();
+    try {
+        window.emulator = new GameBoyEmulator();
+        logger.log('Emulator initialized in window.emulator');
+    } catch (error) {
+        logger.error('Failed to initialize emulator:', error);
+        alert(`Failed to initialize emulator: ${error.message}`);
+    }
 });

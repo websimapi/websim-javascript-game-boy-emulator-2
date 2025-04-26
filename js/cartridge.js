@@ -1,4 +1,4 @@
-import { logger } from 'utils';
+import { logger, toHex2, formatHexDump } from 'utils';
 
 export class Cartridge {
     constructor(mmu) {
@@ -25,6 +25,9 @@ export class Cartridge {
         
         // Cached ROM file
         this.cachedRomFile = null;
+        
+        // ROM header info
+        this.headerInfo = null;
     }
     
     reset() {
@@ -42,6 +45,15 @@ export class Cartridge {
             reader.onload = (e) => {
                 try {
                     const romData = new Uint8Array(e.target.result);
+                    
+                    // Validate ROM basics
+                    if (romData.length < 0x150) {
+                        throw new Error(`Invalid ROM file: too small (${romData.length} bytes)`);
+                    }
+                    
+                    logger.log(`ROM data loaded, size: ${romData.length} bytes`);
+                    logger.log(`ROM first 16 bytes: ${Array.from(romData.slice(0, 16)).map(b => toHex2(b)).join(' ')}`);
+                    
                     this.loadROM(romData);
                     this.cachedRomFile = file;
                     resolve(romData);
@@ -88,7 +100,90 @@ export class Cartridge {
         logger.log(`ROM Size: ${this.romSize / 1024}KB (${this.romBanks} banks)`);
         logger.log(`RAM Size: ${this.ramSize / 1024}KB (${this.ramBanks} banks)`);
         
+        // Log more detailed ROM info for debugging
+        logger.log(`ROM Header: ${Array.from(romData.slice(0x100, 0x150)).map(b => toHex2(b)).join(' ')}`);
+        logger.log(`Nintendo Logo check: ${this.verifyNintendoLogo() ? 'PASSED' : 'FAILED'}`);
+        logger.log(`Header Checksum: ${this.verifyHeaderChecksum() ? 'VALID' : 'INVALID'}`);
+        
+        // Verify basic ROM integrity
+        this.verifyROM();
+        
         return true;
+    }
+    
+    // Verify Nintendo logo in the ROM header
+    verifyNintendoLogo() {
+        // The Nintendo logo is stored at 0x0104-0x0133
+        const logoData = [
+            0xCE, 0xED, 0x66, 0x66, 0xCC, 0x0D, 0x00, 0x0B, 0x03, 0x73, 0x00, 0x83, 0x00, 0x0C, 0x00, 0x0D,
+            0x00, 0x08, 0x11, 0x1F, 0x88, 0x89, 0x00, 0x0E, 0xDC, 0xCC, 0x6E, 0xE6, 0xDD, 0xDD, 0xD9, 0x99,
+            0xBB, 0xBB, 0x67, 0x63, 0x6E, 0x0E, 0xEC, 0xCC, 0xDD, 0xDC, 0x99, 0x9F, 0xBB, 0xB9, 0x33, 0x3E
+        ];
+        
+        for (let i = 0; i < logoData.length; i++) {
+            if (this.rom[0x0104 + i] !== logoData[i]) {
+                return false;
+            }
+        }
+        
+        return true;
+    }
+    
+    // Verify header checksum
+    verifyHeaderChecksum() {
+        let checksum = 0;
+        
+        // Calculate checksum of addresses 0x0134-0x014C
+        for (let i = 0x0134; i <= 0x014C; i++) {
+            checksum = ((checksum - this.rom[i] - 1) & 0xFF);
+        }
+        
+        // Compare with stored checksum at 0x014D
+        return checksum === this.rom[0x014D];
+    }
+    
+    // Verify global checksum (informational only, not enforced by device)
+    verifyGlobalChecksum() {
+        let checksum = 0;
+        
+        // Calculate checksum of the entire ROM (except the checksum bytes)
+        for (let i = 0; i < this.rom.length; i++) {
+            if (i !== 0x014E && i !== 0x014F) {
+                checksum += this.rom[i];
+            }
+        }
+        
+        // Get the stored checksum
+        const storedChecksum = (this.rom[0x014E] << 8) | this.rom[0x014F];
+        
+        // Compare (lower 16 bits only)
+        return (checksum & 0xFFFF) === storedChecksum;
+    }
+    
+    // Verify basic ROM integrity
+    verifyROM() {
+        // Check if ROM size is consistent with header
+        if (this.rom.length < this.romSize) {
+            logger.warn(`ROM file size (${this.rom.length}) is smaller than expected from header (${this.romSize})`);
+        }
+        
+        // Check for valid MBC type
+        if (this.getMBCImplementation() === 'unknown') {
+            logger.warn(`MBC type ${toHex2(this.mbcType)} is not fully supported`);
+        }
+        
+        // Check logo and header checksum
+        if (!this.verifyNintendoLogo()) {
+            logger.warn('Nintendo logo verification failed - ROM may be corrupted');
+        }
+        
+        if (!this.verifyHeaderChecksum()) {
+            logger.warn('Header checksum verification failed - ROM may be corrupted');
+        }
+        
+        // Global checksum is only informational
+        const globalChecksumValid = this.verifyGlobalChecksum();
+        logger.log(`Global checksum: ${globalChecksumValid ? 'VALID' : 'INVALID (often ignored)'}`);
     }
     
     // Check if a ROM is loaded
@@ -98,21 +193,66 @@ export class Cartridge {
     
     // Read the cartridge header to determine ROM/RAM size and MBC type
     readCartridgeHeader() {
+        // Create header info object
+        this.headerInfo = {};
+        
         // Get ROM title (0x0134-0x0143)
         this.title = '';
-        for (let i = 0x0134; i <= 0x0143; i++) {
+        let titleEnd = 0x0143;
+        
+        // CGB flag check - if CGB flag is present, title ends at 0x013E
+        const cgbFlag = this.rom[0x0143];
+        if (cgbFlag === 0x80 || cgbFlag === 0xC0) {
+            titleEnd = 0x013E;
+        }
+        
+        // Read title
+        for (let i = 0x0134; i <= titleEnd; i++) {
             const charCode = this.rom[i];
             if (charCode === 0) break;
             this.title += String.fromCharCode(charCode);
         }
         
+        this.headerInfo.title = this.title;
+        
+        // Get manufacturer code (0x013F-0x0142)
+        let manufacturerCode = '';
+        for (let i = 0x013F; i <= 0x0142; i++) {
+            if (i <= titleEnd) continue; // Skip if part of the title
+            manufacturerCode += String.fromCharCode(this.rom[i]);
+        }
+        this.headerInfo.manufacturerCode = manufacturerCode;
+        
+        // Get CGB flag (0x0143)
+        this.headerInfo.cgbFlag = cgbFlag === 0x80 ? 'CGB Compatible' :
+                                 cgbFlag === 0xC0 ? 'CGB Only' : 'Not CGB';
+        
+        // Get SGB flag (0x0146)
+        this.headerInfo.sgbFlag = this.rom[0x0146] === 0x03 ? 'SGB Compatible' : 'Not SGB';
+        
         // Get cartridge type (0x0147)
         this.mbcType = this.rom[0x0147];
+        this.headerInfo.mbcType = this.mbcType;
+        this.headerInfo.type = this.getROMTypeName();
         
         // Get ROM size (0x0148)
         const romSizeCode = this.rom[0x0148];
-        this.romBanks = Math.pow(2, romSizeCode + 1);
-        this.romSize = this.romBanks * 16 * 1024; // each bank is 16KB
+        
+        if (romSizeCode <= 0x08) {
+            this.romBanks = Math.pow(2, romSizeCode + 1);
+            this.romSize = this.romBanks * 16 * 1024; // each bank is 16KB
+        } else {
+            // Special cases for larger ROMs
+            switch (romSizeCode) {
+                case 0x52: this.romBanks = 72; this.romSize = 72 * 16 * 1024; break;  // 1.1MB
+                case 0x53: this.romBanks = 80; this.romSize = 80 * 16 * 1024; break;  // 1.2MB
+                case 0x54: this.romBanks = 96; this.romSize = 96 * 16 * 1024; break;  // 1.5MB
+                default: this.romBanks = 2; this.romSize = 32 * 1024; // Default to 32KB
+            }
+        }
+        
+        this.headerInfo.romSize = this.romSize / 1024;
+        this.headerInfo.romBanks = this.romBanks;
         
         // Get RAM size (0x0149)
         const ramSizeCode = this.rom[0x0149];
@@ -125,15 +265,21 @@ export class Cartridge {
             case 5: this.ramBanks = 8; this.ramSize = 64 * 1024; break;  // 64KB (8 banks)
             default: this.ramBanks = 0; this.ramSize = 0;
         }
-    }
-    
-    // Initialize RAM based on the size determined from the header
-    initializeRAM() {
-        if (this.ramSize > 0) {
-            this.ram = new Uint8Array(this.ramSize);
-        } else {
-            this.ram = null;
-        }
+        
+        this.headerInfo.ramSize = this.ramSize / 1024;
+        this.headerInfo.ramBanks = this.ramBanks;
+        
+        // Get destination code (0x014A)
+        this.headerInfo.region = this.rom[0x014A] === 0 ? 'Japan' : 'Non-Japan';
+        
+        // Get ROM version (0x014C)
+        this.headerInfo.version = this.rom[0x014C];
+        
+        // Get header checksum (0x014D)
+        this.headerInfo.headerChecksum = this.rom[0x014D];
+        
+        // Get global checksum (0x014E-0x014F)
+        this.headerInfo.globalChecksum = (this.rom[0x014E] << 8) | this.rom[0x014F];
     }
     
     // Get the title of the ROM
@@ -172,8 +318,32 @@ export class Cartridge {
             case 0xFD: return 'BANDAI TAMA5';
             case 0xFE: return 'HuC3';
             case 0xFF: return 'HuC1+RAM+BATTERY';
-            default: return 'UNKNOWN';
+            default: return `UNKNOWN (${toHex2(this.mbcType)})`;
         }
+    }
+    
+    // Get the MBC controller implementation type
+    getMBCImplementation() {
+        if (this.mbcType === 0x00) return 'none';
+        if (this.mbcType >= 0x01 && this.mbcType <= 0x03) return 'mbc1';
+        if (this.mbcType === 0x05 || this.mbcType === 0x06) return 'mbc2';
+        if (this.mbcType >= 0x0F && this.mbcType <= 0x13) return 'mbc3';
+        if (this.mbcType >= 0x19 && this.mbcType <= 0x1E) return 'mbc5';
+        return 'unknown';
+    }
+    
+    // Get all ROM info as an object for display
+    getROMInfo() {
+        if (!this.headerInfo) {
+            return { error: 'No ROM header information available' };
+        }
+        
+        return {
+            ...this.headerInfo,
+            bankingMode: this.romBankingMode ? 'ROM Banking' : 'RAM Banking',
+            ramEnabled: this.ramEnabled ? 'Yes' : 'No',
+            mbcImplementation: this.getMBCImplementation()
+        };
     }
     
     // Read from ROM/RAM
@@ -228,68 +398,116 @@ export class Cartridge {
     
     // Handle RAM Enable register
     handleRamEnable(value) {
+        const mbcImpl = this.getMBCImplementation();
+        
+        if (mbcImpl === 'none') return; // ROM only cartridge
+        
         // For most MBCs, RAM is enabled when the lower 4 bits are 0x0A
-        if (this.mbcType >= 0x01 && this.mbcType <= 0x13) {
+        if (mbcImpl === 'mbc1' || mbcImpl === 'mbc3' || mbcImpl === 'mbc5') {
             this.ramEnabled = (value & 0x0F) === 0x0A;
+            logger.log(`RAM ${this.ramEnabled ? 'enabled' : 'disabled'}`);
+        }
+        else if (mbcImpl === 'mbc2') {
+            // For MBC2, bit 4 of the address must be 0
+            if ((addr & 0x10) === 0) {
+                this.ramEnabled = (value & 0x0F) === 0x0A;
+                logger.log(`MBC2 RAM ${this.ramEnabled ? 'enabled' : 'disabled'}`);
+            }
         }
     }
     
     // Handle ROM Bank Number register
     handleRomBankChange(value) {
-        if (this.mbcType >= 0x01 && this.mbcType <= 0x03) {
+        const oldBank = this.romBank;
+        const mbcImpl = this.getMBCImplementation();
+        
+        if (mbcImpl === 'none') return; // ROM only cartridge
+        
+        if (mbcImpl === 'mbc1') {
             // MBC1: 5-bit bank number
             this.romBank = (this.romBank & 0x60) | (value & 0x1F);
             if (this.romBank === 0) this.romBank = 1; // Bank 0 maps to bank 1
         } 
-        else if (this.mbcType >= 0x05 && this.mbcType <= 0x06) {
+        else if (mbcImpl === 'mbc2') {
             // MBC2: 4-bit bank number
-            this.romBank = value & 0x0F;
-            if (this.romBank === 0) this.romBank = 1;
+            if (addr & 0x0100) { // Bit 8 of address must be 1
+                this.romBank = value & 0x0F;
+                if (this.romBank === 0) this.romBank = 1;
+            }
         } 
-        else if (this.mbcType >= 0x0F && this.mbcType <= 0x13) {
+        else if (mbcImpl === 'mbc3') {
             // MBC3: 7-bit bank number
             this.romBank = value & 0x7F;
             if (this.romBank === 0) this.romBank = 1;
         } 
-        else if (this.mbcType >= 0x19 && this.mbcType <= 0x1E) {
-            // MBC5: 9-bit bank number
+        else if (mbcImpl === 'mbc5') {
+            // MBC5: 9-bit bank number (this is the lower 8 bits)
             this.romBank = (this.romBank & 0x100) | value;
         }
         
         // Ensure the ROM bank is within valid range
         this.romBank %= this.romBanks;
         if (this.romBank === 0) this.romBank = 1;
+        
+        if (oldBank !== this.romBank) {
+            logger.log(`ROM bank changed: ${oldBank} -> ${this.romBank}`);
+        }
     }
     
     // Handle RAM Bank Number or Upper ROM Bank bits
     handleRamBankChange(value) {
-        if (this.mbcType >= 0x01 && this.mbcType <= 0x03) {
+        const mbcImpl = this.getMBCImplementation();
+        
+        if (mbcImpl === 'none') return; // ROM only cartridge
+        
+        if (mbcImpl === 'mbc1') {
             // MBC1: 2-bit RAM bank or upper ROM bank bits
             if (this.romBankingMode) {
                 // ROM Banking mode: use value as upper bits of ROM bank
+                const oldBank = this.romBank;
                 this.romBank = ((value & 0x03) << 5) | (this.romBank & 0x1F);
                 if (this.romBank === 0) this.romBank = 1;
+                if (oldBank !== this.romBank) {
+                    logger.log(`ROM bank changed (upper bits): ${oldBank} -> ${this.romBank}`);
+                }
             } else {
                 // RAM Banking mode: use value as RAM bank number
+                const oldBank = this.ramBank;
                 this.ramBank = value & 0x03;
+                if (oldBank !== this.ramBank) {
+                    logger.log(`RAM bank changed: ${oldBank} -> ${this.ramBank}`);
+                }
             }
         } 
-        else if (this.mbcType >= 0x0F && this.mbcType <= 0x13) {
+        else if (mbcImpl === 'mbc3') {
             // MBC3: RAM bank (or RTC register select)
             if (value <= 0x03) {
+                const oldBank = this.ramBank;
                 this.ramBank = value;
+                if (oldBank !== this.ramBank) {
+                    logger.log(`RAM bank changed: ${oldBank} -> ${this.ramBank}`);
+                }
             } else if (value >= 0x08 && value <= 0x0C) {
                 // RTC register select - not implemented yet
+                logger.log(`RTC register selected: ${toHex2(value)} (not implemented)`);
             }
         } 
-        else if (this.mbcType >= 0x19 && this.mbcType <= 0x1E) {
+        else if (mbcImpl === 'mbc5') {
             // MBC5: Upper bit of 9-bit ROM bank or RAM bank
             if (addr <= 0x2FFF) {
                 // Upper bit of ROM bank (for MBC5 only)
+                const oldBank = this.romBank;
                 this.romBank = (this.romBank & 0xFF) | ((value & 0x01) << 8);
+                if (oldBank !== this.romBank) {
+                    logger.log(`ROM bank changed (upper bit): ${oldBank} -> ${this.romBank}`);
+                }
             } else {
                 // RAM bank
+                const oldBank = this.ramBank;
                 this.ramBank = value & 0x0F;
+                if (oldBank !== this.ramBank) {
+                    logger.log(`RAM bank changed: ${oldBank} -> ${this.ramBank}`);
+                }
             }
         }
         
@@ -301,9 +519,14 @@ export class Cartridge {
     
     // Handle ROM/RAM Mode Select
     handleBankingModeChange(value) {
-        if (this.mbcType >= 0x01 && this.mbcType <= 0x03) {
+        if (this.getMBCImplementation() === 'mbc1') {
             // MBC1: ROM/RAM mode select
+            const oldMode = this.romBankingMode;
             this.romBankingMode = (value & 0x01) === 0;
+            
+            if (oldMode !== this.romBankingMode) {
+                logger.log(`Banking mode changed: ${oldMode ? 'ROM' : 'RAM'} -> ${this.romBankingMode ? 'ROM' : 'RAM'}`);
+            }
             
             if (this.romBankingMode) {
                 // ROM Banking mode: reset RAM bank to 0
@@ -324,5 +547,15 @@ export class Cartridge {
             }
         }
     }
+    
+    // Initialize RAM based on the size determined from the header
+    initializeRAM() {
+        if (this.ramSize > 0) {
+            this.ram = new Uint8Array(this.ramSize);
+            logger.log(`Initialized ${this.ramSize / 1024}KB of cartridge RAM`);
+        } else {
+            this.ram = null;
+            logger.log('No cartridge RAM to initialize');
+        }
+    }
 }
-
