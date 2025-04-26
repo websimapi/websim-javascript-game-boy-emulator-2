@@ -129,6 +129,10 @@ export class Cartridge {
         // Verify basic ROM integrity
         this.verifyROM();
         
+        // Dump the first few bytes of the game code for debugging
+        const entryPoint = romData.slice(0x100, 0x150);
+        logger.log(`Game entry point: ${Array.from(entryPoint).map(b => toHex2(b)).join(' ')}`);
+        
         return true;
     }
     

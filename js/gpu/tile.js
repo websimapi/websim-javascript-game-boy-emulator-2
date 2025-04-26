@@ -30,6 +30,38 @@ export class TileManager {
             const tileAddr = 0x8000 + (tileIdx * 16);
             this.updateTileInCache(tileIdx, tileAddr);
         }
+        
+        // Verify a few tiles to see if they have valid data
+        this.verifyTileCache();
+    }
+    
+    // New method to verify tile cache has meaningful data
+    verifyTileCache() {
+        let emptyTileCount = 0;
+        
+        // Check a few tiles for non-zero data
+        for (let i = 0; i < 20; i++) {
+            const tile = this.tileCache[i];
+            let hasNonZero = false;
+            
+            for (let j = 0; j < 64; j++) {
+                if (tile[j] !== 0) {
+                    hasNonZero = true;
+                    break;
+                }
+            }
+            
+            if (!hasNonZero) {
+                emptyTileCount++;
+            }
+        }
+        
+        // Log warning if most of the sampled tiles are empty
+        if (emptyTileCount > 15) {
+            console.warn('Warning: Most tiles appear to be empty (all color 0). This might indicate a problem with tile data loading.');
+        } else {
+            console.log(`Tile cache verification: ${20 - emptyTileCount}/20 sampled tiles have non-zero pixel data.`);
+        }
     }
     
     updateTileInCache(tileIdx, tileAddr) {

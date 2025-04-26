@@ -43,6 +43,9 @@ class GameBoyEmulator {
         this.ctx.fillStyle = '#9bbc0f';
         this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
         
+        // Show "No ROM Loaded" overlay
+        document.getElementById('screen-overlay').classList.add('show');
+        
         // Log initialization
         logger.log('GameBoy emulator initialized');
         this.updateDebugStatus('Emulator initialized. Ready to load ROM.');
@@ -130,6 +133,9 @@ class GameBoyEmulator {
         // Clear previous error
         logger.clearErrorUI();
         
+        // Hide "No ROM Loaded" overlay
+        document.getElementById('screen-overlay').classList.remove('show');
+        
         // Show loading indicator
         const loadingIndicator = document.getElementById('loading-indicator');
         loadingIndicator.style.display = 'block';
@@ -184,6 +190,9 @@ class GameBoyEmulator {
             // Update debug status
             this.updateDebugStatus(`ROM "${file.name}" loaded successfully. Emulation running.`);
             
+            // Force clear the screen before starting
+            this.gpu.clearFramebuffer();
+            
             // Start emulation
             this.start();
             
@@ -197,6 +206,9 @@ class GameBoyEmulator {
         } catch (error) {
             // Hide loading indicator
             loadingIndicator.style.display = 'none';
+            
+            // Show "No ROM Loaded" overlay again
+            document.getElementById('screen-overlay').classList.add('show');
             
             // Log and display error
             logger.error('Failed to load ROM:', error);
@@ -288,6 +300,9 @@ class GameBoyEmulator {
             // Forcibly render the frame to ensure display updates
             this.gpu.renderFrame();
             
+            // Debug framebuffer
+            this.checkFramebufferContent();
+            
             // Update ROM bank information if in debug mode
             if (this.debugMode) {
                 const romBankElement = document.getElementById('current-rom-bank');
@@ -303,6 +318,39 @@ class GameBoyEmulator {
             }
         } catch (error) {
             this.handleRuntimeError(error);
+        }
+    }
+    
+    // New method to check framebuffer content
+    checkFramebufferContent() {
+        if (!this.gpu || !this.gpu.framebuffer) return;
+        
+        let nonDefaultPixels = 0;
+        let totalPixels = this.gpu.WIDTH * this.gpu.HEIGHT;
+        
+        // Check some sample pixels from the framebuffer
+        for (let i = 0; i < totalPixels; i += 100) {
+            const idx = i * 4;
+            // Check if this pixel has been modified (not the default color)
+            if (this.gpu.framebuffer[idx] !== 155 || 
+                this.gpu.framebuffer[idx+1] !== 188 || 
+                this.gpu.framebuffer[idx+2] !== 15) {
+                nonDefaultPixels++;
+            }
+        }
+        
+        // If we've rendered several frames and still see default color everywhere, log a warning
+        if (nonDefaultPixels === 0 && this.frameCount > 10) {
+            logger.log('WARNING: Framebuffer appears to be empty - no graphics rendering detected');
+            
+            // Dump some debug info about GPU state
+            const gpuState = this.gpu.getDebugState();
+            logger.log(`GPU Mode: ${gpuState.mode}, LCD Enabled: ${gpuState.lcdEnabled}, Components Init: ${gpuState.componentsInitialized}`);
+            
+            // Check if LCDC has display enabled
+            if ((gpuState.lcdControl & 0x80) === 0) {
+                logger.log('LCD display is disabled in LCDC register - nothing will render');
+            }
         }
     }
     
@@ -393,6 +441,12 @@ class GameBoyEmulator {
                 this.gpu.buildTileCache();
                 
                 logger.log('Cartridge reloaded');
+                
+                // Hide "No ROM Loaded" overlay
+                document.getElementById('screen-overlay').classList.remove('show');
+            } else {
+                // Show "No ROM Loaded" overlay
+                document.getElementById('screen-overlay').classList.add('show');
             }
             
             // Clear screen
@@ -477,6 +531,15 @@ class GameBoyEmulator {
                 <div><strong>Components Init:</strong> ${gpuState.componentsInitialized ? 'Yes' : 'No'}</div>
                 <div><strong>BGP:</strong> 0x${toHex2(gpuState.bgPalette)}</div>
                 <div><strong>OBP0/OBP1:</strong> 0x${toHex2(gpuState.obp0)}/0x${toHex2(gpuState.obp1)}</div>
+                <div><strong>LCDC Details:</strong> 
+                    BG: ${(gpuState.lcdControl & 0x01) ? 'On' : 'Off'}, 
+                    OBJ: ${(gpuState.lcdControl & 0x02) ? 'On' : 'Off'}, 
+                    OBJ Size: ${(gpuState.lcdControl & 0x04) ? '8x16' : '8x8'},
+                    BG Tile Map: ${(gpuState.lcdControl & 0x08) ? '0x9C00' : '0x9800'},
+                    Tile Data: ${(gpuState.lcdControl & 0x10) ? '0x8000' : '0x8800'},
+                    Window: ${(gpuState.lcdControl & 0x20) ? 'On' : 'Off'},
+                    Window Tile Map: ${(gpuState.lcdControl & 0x40) ? '0x9C00' : '0x9800'}
+                </div>
             `;
             
             debugElement.innerHTML = html;

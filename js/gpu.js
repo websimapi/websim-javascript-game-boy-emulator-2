@@ -266,6 +266,11 @@ export class GPU {
             // Update the clock counter
             this.modeClock += cycles;
             
+            // Debug - log LCDC value every 100 frames
+            if (this.frameCount % 100 === 0 && this.mode === 1 && this.scanline === 144) {
+                logger.log(`LCDC: 0x${lcdc.toString(16)} [${lcdc.toString(2).padStart(8, '0')}]`);
+            }
+            
             // Process according to the current mode
             switch (this.mode) {
                 case 0: // H-Blank
@@ -362,16 +367,19 @@ export class GPU {
         try {
             const lcdc = this.mmu.read(0xFF40);
             
-            // Check if background is enabled
+            // Check if background is enabled (bit 0)
             if (lcdc & 0x01) {
                 try {
                     this.bgRenderer.renderBackground(this.scanline);
                 } catch (error) {
                     logger.error('Error rendering background:', error);
                 }
+            } else {
+                // If background is disabled, fill with color 0 from BGP
+                this.fillScanlineWithBGColor(this.scanline);
             }
             
-            // Check if window is enabled
+            // Check if window is enabled (bit 5)
             if ((lcdc & 0x20) && this.scanline >= this.mmu.read(0xFF4A)) {
                 try {
                     this.windowRenderer.renderWindow(this.scanline);
@@ -380,7 +388,7 @@ export class GPU {
                 }
             }
             
-            // Check if sprites are enabled
+            // Check if sprites are enabled (bit 1)
             if (lcdc & 0x02) {
                 try {
                     this.spriteRenderer.renderSprites(this.scanline);
@@ -393,18 +401,33 @@ export class GPU {
         }
     }
     
+    // New method to fill a scanline with background color when BG is disabled
+    fillScanlineWithBGColor(scanline) {
+        const palette = this.paletteManager.getBackgroundPalette();
+        const color = palette[0]; // Color 0 from BGP
+        
+        for (let x = 0; x < this.WIDTH; x++) {
+            const fbIndex = (scanline * this.WIDTH + x) * 4;
+            this.framebuffer[fbIndex] = color[0];     // R
+            this.framebuffer[fbIndex + 1] = color[1]; // G
+            this.framebuffer[fbIndex + 2] = color[2]; // B
+            this.framebuffer[fbIndex + 3] = color[3]; // A
+        }
+    }
+    
     renderFrame() {
         if (!this.ctx || !this.imageData || !this.renderingEnabled) return;
         
         try {
+            // Copy framebuffer to canvas
             this.ctx.putImageData(this.imageData, 0, 0);
-            logger.log(`Frame rendered (scanline: ${this.scanline}, mode: ${this.mode})`);
             
             // Analyze framebuffer to check if anything was rendered
             let nonDefaultPixelCount = 0;
             const defaultColor = this.paletteManager.getDefaultColor();
+            let sampleSize = 100; // Check every 100 pixels to save time
             
-            for (let i = 0; i < this.WIDTH * this.HEIGHT; i++) {
+            for (let i = 0; i < this.WIDTH * this.HEIGHT; i += sampleSize) {
                 const idx = i * 4;
                 if (this.framebuffer[idx] !== defaultColor[0] || 
                     this.framebuffer[idx+1] !== defaultColor[1] || 
@@ -413,10 +436,18 @@ export class GPU {
                 }
             }
             
-            if (nonDefaultPixelCount === 0) {
-                logger.warn('Warning: Frame rendered but appears empty (all pixels are default color)');
-            } else {
-                logger.log(`Frame contains ${nonDefaultPixelCount} non-default pixels`);
+            // Log framebuffer status every 60 frames
+            if (this.frameCount % 60 === 0) {
+                if (nonDefaultPixelCount === 0) {
+                    logger.warn('WARNING: Frame rendered but appears empty (all pixels are default color)');
+                    
+                    // Log more detailed information for debugging
+                    const lcdc = this.mmu ? this.mmu.read(0xFF40) : 0;
+                    const bgp = this.mmu ? this.mmu.read(0xFF47) : 0;
+                    
+                    logger.log(`LCDC: 0x${lcdc.toString(16)}, BGP: 0x${bgp.toString(16)}`);
+                    logger.log(`LCDC Details: LCD: ${(lcdc & 0x80) ? 'On' : 'Off'}, BG: ${(lcdc & 0x01) ? 'On' : 'Off'}, Sprites: ${(lcdc & 0x02) ? 'On' : 'Off'}`);
+                }
             }
         } catch (error) {
             logger.error('Error rendering frame to canvas:', error);

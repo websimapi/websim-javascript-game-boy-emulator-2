@@ -37,13 +37,13 @@ export class MMU {
         this.io[0x0F] = 0xE1;  // IF (interrupt flags)
         
         // LCD registers
-        this.io[0x40] = 0x91;  // LCDC
+        this.io[0x40] = 0x91;  // LCDC - CRITICAL FOR RENDERING! Set to enable LCD (bit 7) and BG display (bit 0)
         this.io[0x41] = 0x85;  // STAT
         this.io[0x42] = 0x00;  // SCY
         this.io[0x43] = 0x00;  // SCX
         this.io[0x44] = 0x00;  // LY
         this.io[0x45] = 0x00;  // LYC
-        this.io[0x47] = 0xFC;  // BGP
+        this.io[0x47] = 0xFC;  // BGP - Important: This defines the background palette colors
         this.io[0x48] = 0xFF;  // OBP0
         this.io[0x49] = 0xFF;  // OBP1
         this.io[0x4A] = 0x00;  // WY
@@ -100,7 +100,7 @@ export class MMU {
             if (this.components && this.components.cartridge) {
                 return this.components.cartridge.read(addr);
             }
-            return 0xFF; // No cartridge or components not initialized yet
+            return this.rom[addr] || 0xFF; // Fallback if cartridge not ready
         } 
         else if (addr <= 0x9FFF) {
             // VRAM
@@ -119,7 +119,7 @@ export class MMU {
             if (this.components && this.components.cartridge) {
                 return this.components.cartridge.read(addr);
             }
-            return 0xFF;
+            return this.extRam[addr - 0xA000] || 0xFF;
         } 
         else if (addr <= 0xDFFF) {
             // Work RAM
@@ -193,6 +193,8 @@ export class MMU {
             // External RAM (in cartridge)
             if (this.components && this.components.cartridge) {
                 this.components.cartridge.write(addr, value);
+            } else {
+                this.extRam[addr - 0xA000] = value;
             }
         } 
         else if (addr <= 0xDFFF) {
@@ -231,6 +233,8 @@ export class MMU {
                 case 0xFF00: // JOYP - Joypad
                     if (this.components && this.components.input) {
                         this.components.input.writeJoypadRegister(value);
+                    } else {
+                        this.io[0x00] = value;
                     }
                     break;
                     
@@ -256,6 +260,11 @@ export class MMU {
                     const wasLCDEnabled = (oldLCDC & 0x80) !== 0;
                     const isLCDEnabled = (value & 0x80) !== 0;
                     
+                    // Log LCDC change for debugging
+                    if (oldLCDC !== value) {
+                        logger.log(`LCDC changed: 0x${oldLCDC.toString(16)} -> 0x${value.toString(16)}`);
+                    }
+                    
                     this.io[0x40] = value;
                     
                     // Notify GPU if LCD status changed
@@ -277,6 +286,14 @@ export class MMU {
                 case 0xFF46: // DMA - DMA Transfer
                     // Start DMA transfer
                     this.doDMATransfer(value);
+                    break;
+                    
+                case 0xFF47: // BGP - Background Palette
+                    // Log palette changes for debugging
+                    if (this.io[0x47] !== value) {
+                        logger.log(`BGP changed: 0x${this.io[0x47].toString(16)} -> 0x${value.toString(16)}`);
+                    }
+                    this.io[0x47] = value;
                     break;
                     
                 // Sound registers
