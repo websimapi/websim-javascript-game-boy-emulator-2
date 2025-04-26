@@ -65,6 +65,11 @@ export class CPU {
         this.cycles = 0;
     }
     
+    // Utility method for instructions
+    signedByte(byte) {
+        return signedByte(byte);
+    }
+    
     // Register getters/setters
     get a() { return this.registers.a; }
     set a(val) { this.registers.a = val & 0xFF; }
