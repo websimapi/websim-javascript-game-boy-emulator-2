@@ -60,8 +60,11 @@ export class GPU {
         this.onVBlank = null;
         this.onStat = null;
         
-        // Initialize
-        this.reset();
+        // Initialize basic state but DON'T build tile cache yet
+        this.clearFramebuffer();
+        this.mode = 0;
+        this.scanline = 0;
+        this.modeClock = 0;
     }
     
     reset() {
@@ -578,4 +581,3 @@ export class GPU {
         this.ctx.putImageData(this.imageData, 0, 0);
     }
 }
-

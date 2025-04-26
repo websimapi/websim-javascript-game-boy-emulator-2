@@ -13,7 +13,6 @@ class GameBoyEmulator {
         this.ctx = this.canvas.getContext('2d');
         
         // Initialize components with placeholder references
-        // We'll link them properly during setup
         this.mmu = new MMU();
         this.cartridge = new Cartridge(this.mmu);
         this.gpu = new GPU(this.mmu, this.ctx);
@@ -24,6 +23,9 @@ class GameBoyEmulator {
         
         // Link components with each other
         this.setupInterconnections();
+        
+        // Complete initialization after components are connected
+        this.finalizeInitialization();
         
         // Emulator state
         this.isRunning = false;
@@ -55,6 +57,11 @@ class GameBoyEmulator {
         this.gpu.onStat = () => this.cpu.requestInterrupt(1); // STAT interrupt
         this.timer.onTimerOverflow = () => this.cpu.requestInterrupt(2); // Timer interrupt
         this.input.onButtonPress = () => this.cpu.requestInterrupt(4); // Joypad interrupt
+    }
+
+    finalizeInitialization() {
+        // Now that components are connected, we can safely initialize tile cache
+        this.gpu.buildTileCache();
     }
     
     setupUI() {
@@ -228,4 +235,3 @@ class GameBoyEmulator {
 document.addEventListener('DOMContentLoaded', () => {
     window.emulator = new GameBoyEmulator();
 });
-

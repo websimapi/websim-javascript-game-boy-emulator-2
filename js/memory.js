@@ -96,21 +96,29 @@ export class MMU {
         
         if (addr <= 0x7FFF) {
             // ROM (handled by cartridge)
-            return this.components.cartridge.read(addr);
+            if (this.components && this.components.cartridge) {
+                return this.components.cartridge.read(addr);
+            }
+            return 0xFF; // No cartridge or components not initialized yet
         } 
         else if (addr <= 0x9FFF) {
             // VRAM
             // Check if GPU is in mode 3 (cannot access VRAM during pixel transfer)
-            const gpuMode = this.components.gpu.getMode();
-            if (gpuMode === 3) {
-                logger.log("Warning: VRAM access during pixel transfer");
-                return 0xFF; // GPU is transferring data to LCD, returns empty value
+            if (this.components && this.components.gpu) {
+                const gpuMode = this.components.gpu.getMode();
+                if (gpuMode === 3) {
+                    logger.log("Warning: VRAM access during pixel transfer");
+                    return 0xFF; // GPU is transferring data to LCD, returns empty value
+                }
             }
             return this.vram[addr - 0x8000];
         } 
         else if (addr <= 0xBFFF) {
             // External RAM (in cartridge)
-            return this.components.cartridge.read(addr);
+            if (this.components && this.components.cartridge) {
+                return this.components.cartridge.read(addr);
+            }
+            return 0xFF;
         } 
         else if (addr <= 0xDFFF) {
             // Work RAM
@@ -123,10 +131,12 @@ export class MMU {
         else if (addr <= 0xFE9F) {
             // OAM
             // Check if GPU is in mode 2 or 3 (cannot access OAM during these modes)
-            const gpuMode = this.components.gpu.getMode();
-            if (gpuMode === 2 || gpuMode === 3) {
-                logger.log("Warning: OAM access during scanning or pixel transfer");
-                return 0xFF; // GPU is using OAM, returns empty value
+            if (this.components && this.components.gpu) {
+                const gpuMode = this.components.gpu.getMode();
+                if (gpuMode === 2 || gpuMode === 3) {
+                    logger.log("Warning: OAM access during scanning or pixel transfer");
+                    return 0xFF; // GPU is using OAM, returns empty value
+                }
             }
             return this.oam[addr - 0xFE00];
         } 
@@ -136,7 +146,7 @@ export class MMU {
         } 
         else if (addr <= 0xFF7F) {
             // I/O registers
-            if (addr === 0xFF00) {
+            if (addr === 0xFF00 && this.components && this.components.input) {
                 // Joypad register (handled by Input)
                 return this.components.input.readJoypadRegister();
             }
@@ -324,4 +334,3 @@ export class MMU {
         return result;
     }
 }
-
